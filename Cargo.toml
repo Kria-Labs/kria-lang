@@ -3,7 +3,7 @@ name = "kria"
 version = "2.0.0"
 edition = "2021"
 description = "Kria programming language"
-authors = ["Piotriox"]
+authors = ["Arda Ege Polat"]
 
 [dependencies]
 indexmap = "2"
