@@ -249,4 +249,4 @@ See **[CONTRIBUTING.md](CONTRIBUTING.md)** for setup, code style, and pull reque
 
 ## License
 
-[MIT](LICENSE) — Copyright (c) 2026 Piotriox
+[MIT](LICENSE) — Copyright (c) 2026 Arda Ege Polat
