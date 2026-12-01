@@ -6,7 +6,7 @@
 
 !define PRODUCT_NAME "Kria"
 !define PRODUCT_VERSION "2.0.0"
-!define PRODUCT_PUBLISHER "Piotriox"
+!define PRODUCT_PUBLISHER "Arda Ege Polat"
 !define PRODUCT_EXE "kria.exe"
 !define PRODUCT_REGKEY "Software\Kria"
 
