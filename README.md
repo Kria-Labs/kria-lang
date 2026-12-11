@@ -179,9 +179,9 @@ Source (.krx) → Lexer → Parser → SSA/module → Register VM
 ## Benchmarks
 
 The benchmark suite requires Node.js 16.6+ and compares equivalent Register VM,
-JIT, Node.js, and Python implementations for numeric work, control flow, calls,
-closures, collections, and strings at two workload sizes. Python is optional;
-missing runtimes are reported as skipped. Workload order is randomized,
+JIT, Node.js, Python, Java, and Lua implementations for numeric work, control flow,
+calls, closures, collections, and strings at two workload sizes. Python, Java, and
+Lua are optional; missing runtimes are reported as skipped. Workload order is randomized,
 every run's exit status and integer result are validated, and raw samples plus
 a JSON summary are saved under `benchmarks/results/`.
 The primary workload timing is measured in-process to exclude process startup:
@@ -203,10 +203,11 @@ By default the runner uses 2 warmups and 7 measured runs. For a quick check:
 node benchmarks/run.mjs --sizes small --warmup 0 --runs 1
 ```
 
-Options include `--sizes small,large`, `--languages register,jit,node,python`,
+Options include `--sizes small,large`, `--languages register,jit,node,python,java,lua`,
 `--warmup N`, `--runs N`, and `--seed N`. Set `BENCH_PYTHON` to select a Python
-interpreter, `BENCH_KRIA` to choose the Kria startup-baseline executable, or
-`BENCH_KRIA_BENCH` to choose the timed Kria harness. Results include median,
+interpreter, `BENCH_JAVA` / `BENCH_JAVAC` to select a JDK, `BENCH_LUA` to select
+a Lua interpreter, `BENCH_KRIA` to choose the Kria startup-baseline executable,
+or `BENCH_KRIA_BENCH` to choose the timed Kria harness. Results include median,
 p90, median absolute deviation (MAD), raw per-run timings, compile/process
 times, runtime versions, host details, and binary/suite SHA-256 hashes. A
 speedup greater than `1x` means that runtime executed the same workload faster

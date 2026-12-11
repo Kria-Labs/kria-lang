@@ -42,7 +42,7 @@ function parseArguments(args) {
   --warmup N                 Warmup runs per workload/runtime (default ${defaults.warmup})
   --runs N                   Measured runs (default ${defaults.runs})
   --sizes small,large        Workload sizes (default small,large)
-  --languages register,jit,node,python  Runtimes to compare
+  --languages register,jit,node,python,java,lua  Runtimes to compare
   --seed N                   Deterministic run-order shuffle seed
   --output DIR               Result directory (default benchmarks/results/<timestamp>)
   --no-build                 Do not run cargo build --release`);
@@ -57,8 +57,8 @@ function parseArguments(args) {
   if (options.sizes.length === 0 || options.sizes.some((size) => !["small", "large"].includes(size))) {
     throw new Error("--sizes must contain small and/or large");
   }
-  if (options.languages.length === 0 || options.languages.some((language) => !["kria", "register", "jit", "llvm", "node", "python"].includes(language))) {
-    throw new Error("--languages must contain kria, register, jit, llvm, node, and/or python");
+  if (options.languages.length === 0 || options.languages.some((language) => !["kria", "register", "jit", "llvm", "node", "python", "java", "lua"].includes(language))) {
+    throw new Error("--languages must contain kria, register, jit, llvm, node, python, java, and/or lua");
   }
   return options;
 }
@@ -135,6 +135,56 @@ function findPython() {
   };
 }
 
+function findJava() {
+  const javaCmd = process.env.BENCH_JAVA
+    ? process.env.BENCH_JAVA.replace(/^"(.*)"$/, "$1")
+    : (findOnPath("java") ?? "java");
+  const javacCmd = process.env.BENCH_JAVAC
+    ? process.env.BENCH_JAVAC.replace(/^"(.*)"$/, "$1")
+    : (findOnPath("javac") ?? "javac");
+  const javaVer = runProcess(javaCmd, ["-version"], { timeout: 10_000 });
+  const javacVer = runProcess(javacCmd, ["-version"], { timeout: 10_000 });
+  if (javaVer.status === 0 && javacVer.status === 0) {
+    const version = (javaVer.stdout + javaVer.stderr).split(/\r?\n/)[0].trim();
+    return { command: javaCmd, javac: javacCmd, version };
+  }
+  return {
+    reason: "no working Java JDK (java + javac) found on PATH. Install JDK or set BENCH_JAVA/BENCH_JAVAC.",
+  };
+}
+
+function findLua() {
+  if (process.env.BENCH_LUA) {
+    const executable = process.env.BENCH_LUA.replace(/^"(.*)"$/, "$1");
+    const ver = runProcess(executable, ["-v"], { timeout: 10_000 });
+    if (ver.status === 0) {
+      return { command: executable, version: (ver.stdout + ver.stderr).trim() };
+    }
+  }
+  const candidates = ["lua", "lua5.4", "lua54", "luajit"];
+  for (const name of candidates) {
+    const command = findOnPath(name);
+    if (!command) continue;
+    const ver = runProcess(command, ["-v"], { timeout: 10_000 });
+    if (ver.status === 0) {
+      return { command, version: (ver.stdout + ver.stderr).trim() };
+    }
+  }
+  if (process.platform === "win32") {
+    const localAppData = process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local");
+    const winLua = join(localAppData, "Programs", "Lua", "bin", "lua.exe");
+    if (existsSync(winLua)) {
+      const ver = runProcess(winLua, ["-v"], { timeout: 10_000 });
+      if (ver.status === 0) {
+        return { command: winLua, version: (ver.stdout + ver.stderr).trim() };
+      }
+    }
+  }
+  return {
+    reason: "no working Lua runtime found on PATH. Install Lua or set BENCH_LUA to its executable.",
+  };
+}
+
 function getGitRevision() {
   const result = runProcess("git", ["rev-parse", "--short", "HEAD"], { timeout: 10_000 });
   return result.status === 0 ? result.stdout.trim() : null;
@@ -150,7 +200,10 @@ function benchmarkSourcesHash(workloads) {
     join(benchmarkDir, "suite.json"),
     join(benchmarkDir, "implementations", "node.js"),
     join(benchmarkDir, "implementations", "python.py"),
+    join(benchmarkDir, "implementations", "Bench.java"),
+    join(benchmarkDir, "implementations", "lua.lua"),
     join(projectRoot, "src", "bin", "kria_bench.rs"),
+    join(projectRoot, "src", "bin", "bench_exec.rs"),
     ...workloads.map((workload) => join(benchmarkDir, "kria", `${workload.id}.krx.in`)),
   ].sort();
   const hash = createHash("sha256");
@@ -174,13 +227,16 @@ function resolveRuntimes(options) {
   const kriaBinary = process.env.BENCH_KRIA ?? join(projectRoot, "target", "release", process.platform === "win32" ? "kria.exe" : "kria");
   const kriaBenchmarkBinary = process.env.BENCH_KRIA_BENCH
     ?? join(projectRoot, "target", "release", process.platform === "win32" ? "kria_bench.exe" : "kria_bench");
+  const benchExecBinary = process.env.BENCH_EXEC
+    ?? join(projectRoot, "target", "release", process.platform === "win32" ? "bench_exec.exe" : "bench_exec");
+
+  if (options.build && !process.env.BENCH_KRIA_BENCH) {
+    console.log("Building Kria release binary...");
+    const build = runProcess("cargo", ["build", "--release"], { timeout: 600_000 });
+    if (build.status !== 0) throw new Error(`cargo build --release failed:\n${build.stdout}${build.stderr}`);
+  }
 
   if (selected.has("register") || selected.has("jit") || selected.has("llvm")) {
-    if (options.build && !process.env.BENCH_KRIA_BENCH) {
-      console.log("Building Kria release binary...");
-      const build = runProcess("cargo", ["build", "--release"], { timeout: 600_000 });
-      if (build.status !== 0) throw new Error(`cargo build --release failed:\n${build.stdout}${build.stderr}`);
-    }
     if (!existsSync(kriaBinary)) throw new Error(`Kria binary not found: ${kriaBinary}`);
     if (!existsSync(kriaBenchmarkBinary)) throw new Error(`Kria benchmark runner not found: ${kriaBenchmarkBinary}`);
     if (selected.has("register")) runtimes.push({
@@ -206,12 +262,28 @@ function resolveRuntimes(options) {
       missing.push(`python: ${python.reason}`);
     }
   }
+  if (selected.has("java")) {
+    const java = findJava();
+    if (java.command) {
+      runtimes.push({ name: "java", executable: java.command, javac: java.javac, args: [], version: java.version });
+    } else {
+      missing.push(`java: ${java.reason}`);
+    }
+  }
+  if (selected.has("lua")) {
+    const lua = findLua();
+    if (lua.command) {
+      runtimes.push({ name: "lua", executable: lua.command, args: [], version: lua.version });
+    } else {
+      missing.push(`lua: ${lua.reason}`);
+    }
+  }
   for (const name of selected) {
     if (!runtimes.some((runtime) => runtime.name === name) && !missing.some((item) => item.startsWith(`${name}:`))) {
       missing.push(`${name}: runtime unavailable`);
     }
   }
-  return { runtimes, missing };
+  return { runtimes, missing, benchExec: existsSync(benchExecBinary) ? benchExecBinary : null };
 }
 
 function normalizeResult(stdout, label) {
@@ -220,9 +292,18 @@ function normalizeResult(stdout, label) {
   return BigInt(output).toString();
 }
 
-function invoke(runtime, workload, iterations, kriaFile) {
+function invokeWithMemory(benchExec, command, args, options = {}) {
+  const result = benchExec
+    ? runProcess(benchExec, [command, ...args], options)
+    : runProcess(command, args, options);
+  result.peakMemBytes = readTimingMarker(result.stderr, "BENCH_PEAK_MEM_BYTES");
+  return result;
+}
+
+function invoke(runtime, workload, iterations, kriaFile, javaClassDir, benchExec) {
   if (runtime.name === "register" || runtime.name === "jit" || runtime.name === "llvm") {
-    const result = runProcess(
+    const result = invokeWithMemory(
+      benchExec,
       workload === "startup" ? runtime.startupExecutable : runtime.executionExecutable,
       [kriaFile],
       { env: { ...process.env, KRIA_BACKEND: runtime.backend } },
@@ -234,13 +315,25 @@ function invoke(runtime, workload, iterations, kriaFile) {
     return result;
   }
   if (runtime.name === "node") {
-    if (workload === "startup") return runProcess(runtime.executable, ["-e", "console.log(1)"]);
-    const result = runProcess(runtime.executable, [join(benchmarkDir, "implementations", "node.js"), workload, String(iterations)]);
+    if (workload === "startup") return invokeWithMemory(benchExec, runtime.executable, ["-e", "console.log(1)"]);
+    const result = invokeWithMemory(benchExec, runtime.executable, [join(benchmarkDir, "implementations", "node.js"), workload, String(iterations)]);
     result.executionNs = readTimingMarker(result.stderr, "BENCH_EXECUTION_NS");
     return result;
   }
-  if (workload === "startup") return runProcess(runtime.executable, [...runtime.args, "-c", "print(1)"]);
-  const result = runProcess(runtime.executable, [...runtime.args, join(benchmarkDir, "implementations", "python.py"), workload, String(iterations)]);
+  if (runtime.name === "java") {
+    if (workload === "startup") return invokeWithMemory(benchExec, runtime.executable, ["-cp", javaClassDir, "Startup"]);
+    const result = invokeWithMemory(benchExec, runtime.executable, ["-cp", javaClassDir, "Bench", workload, String(iterations)]);
+    result.executionNs = readTimingMarker(result.stderr, "BENCH_EXECUTION_NS");
+    return result;
+  }
+  if (runtime.name === "lua") {
+    if (workload === "startup") return invokeWithMemory(benchExec, runtime.executable, ["-e", "print(1)"]);
+    const result = invokeWithMemory(benchExec, runtime.executable, [join(benchmarkDir, "implementations", "lua.lua"), workload, String(iterations)]);
+    result.executionNs = readTimingMarker(result.stderr, "BENCH_EXECUTION_NS");
+    return result;
+  }
+  if (workload === "startup") return invokeWithMemory(benchExec, runtime.executable, [...runtime.args, "-c", "print(1)"]);
+  const result = invokeWithMemory(benchExec, runtime.executable, [...runtime.args, join(benchmarkDir, "implementations", "python.py"), workload, String(iterations)]);
   result.executionNs = readTimingMarker(result.stderr, "BENCH_EXECUTION_NS");
   return result;
 }
@@ -278,6 +371,9 @@ function summarize(samples) {
   const compileValues = samples
     .filter((sample) => sample.compile_ns !== null)
     .map((sample) => Number(sample.compile_ns) / 1e6);
+  const memValuesMb = samples
+    .filter((sample) => sample.peak_mem_bytes !== null && sample.peak_mem_bytes !== undefined)
+    .map((sample) => Number(sample.peak_mem_bytes) / (1024 * 1024));
   const center = median(values);
   const sorted = [...values].sort((a, b) => a - b);
   return {
@@ -290,6 +386,9 @@ function summarize(samples) {
     mean_ms: values.reduce((sum, value) => sum + value, 0) / values.length,
     process_median_ms: median(processValues),
     compile_median_ms: compileValues.length ? median(compileValues) : null,
+    mean_mem_mb: memValuesMb.length ? memValuesMb.reduce((sum, value) => sum + value, 0) / memValuesMb.length : null,
+    median_mem_mb: memValuesMb.length ? median(memValuesMb) : null,
+    peak_mem_mb: memValuesMb.length ? Math.max(...memValuesMb) : null,
   };
 }
 
@@ -317,7 +416,7 @@ function timestamp() {
 function main() {
   const options = parseArguments(process.argv.slice(2));
   const startedAt = new Date().toISOString();
-  const { runtimes, missing } = resolveRuntimes(options);
+  const { runtimes, missing, benchExec } = resolveRuntimes(options);
   if (runtimes.length === 0) throw new Error(`No benchmark runtimes are available${missing.length ? `:\n${missing.join("\n")}` : ""}`);
   for (const message of missing) console.warn(`SKIP ${message}`);
 
@@ -355,6 +454,23 @@ function main() {
         for (const runtime of runtimes) combos.push({ workload, size, iterations, kriaFile, runtime });
       }
     }
+    const javaRuntime = runtimes.find((runtime) => runtime.name === "java");
+    let javaClassDir = null;
+    if (javaRuntime) {
+      javaClassDir = join(tempDir, "java-classes");
+      mkdirSync(javaClassDir, { recursive: true });
+      const startupJava = join(tempDir, "Startup.java");
+      writeFileSync(startupJava, "public class Startup { public static void main(String[] args) { System.out.println(1); } }\n");
+      const compile = runProcess(
+        javaRuntime.javac,
+        ["-d", javaClassDir, join(benchmarkDir, "implementations", "Bench.java"), startupJava],
+        { timeout: 60_000 },
+      );
+      if (compile.status !== 0) {
+        throw new Error(`javac failed:\n${compile.stdout}${compile.stderr}`);
+      }
+    }
+
     const startupFile = join(tempDir, "startup.krx");
     writeFileSync(startupFile, "print(1)\n");
     for (const runtime of runtimes) {
@@ -378,7 +494,7 @@ function main() {
       const label = `${combo.runtime.name}/${key}`;
       try {
         const actual = validateExecution(
-          invoke(combo.runtime, combo.workload.id, combo.iterations, combo.kriaFile),
+          invoke(combo.runtime, combo.workload.id, combo.iterations, combo.kriaFile, javaClassDir, benchExec),
           label,
           undefined,
           combo.workload.id !== "startup",
@@ -397,7 +513,7 @@ function main() {
       for (let i = 0; i < options.warmup; i++) {
         try {
           validateExecution(
-            invoke(combo.runtime, combo.workload.id, combo.iterations, combo.kriaFile),
+            invoke(combo.runtime, combo.workload.id, combo.iterations, combo.kriaFile, javaClassDir, benchExec),
             `${combo.runtime.name}/${combo.workload.id}/${combo.size} warmup`,
             expected,
             combo.workload.id !== "startup",
@@ -415,7 +531,7 @@ function main() {
         const key = `${combo.runtime.name}:${combo.workload.id}:${combo.size}`;
         const label = `${combo.runtime.name}/${combo.workload.id}/${combo.size} run ${run + 1}`;
         try {
-          const result = invoke(combo.runtime, combo.workload.id, combo.iterations, combo.kriaFile);
+          const result = invoke(combo.runtime, combo.workload.id, combo.iterations, combo.kriaFile, javaClassDir, benchExec);
           validateExecution(result, label, outputs.get(key), combo.workload.id !== "startup");
           const sample = {
             run: run + 1,
@@ -427,6 +543,7 @@ function main() {
             elapsed_ns: (combo.workload.id === "startup" ? result.elapsedNs : result.executionNs).toString(),
             process_elapsed_ns: result.elapsedNs.toString(),
             compile_ns: result.compileNs?.toString() ?? null,
+            peak_mem_bytes: result.peakMemBytes?.toString() ?? null,
             output: outputs.get(key),
           };
           samplesByCombo.get(combo).push(sample);
@@ -519,8 +636,8 @@ function main() {
     };
 
     const mdLines = [
-      "| İş yükü | Boyut | Register | JIT | Node.js | Python |",
-      "| :--- | :--- | :--- | :--- | :--- | :--- |",
+      "| İş yükü | Boyut | Register | JIT | Node.js | Python | Java | Lua |",
+      "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ];
 
     const uniqueWorkloads = [...new Set(summaries.filter(s => s.workload !== "startup").map(s => s.workload))];
@@ -532,6 +649,8 @@ function main() {
         const jitRow = summaries.find(s => s.workload === w && s.size === sz && s.runtime === "jit");
         const nodeRow = summaries.find(s => s.workload === w && s.size === sz && s.runtime === "node");
         const pyRow = summaries.find(s => s.workload === w && s.size === sz && s.runtime === "python");
+        const javaRow = summaries.find(s => s.workload === w && s.size === sz && s.runtime === "java");
+        const luaRow = summaries.find(s => s.workload === w && s.size === sz && s.runtime === "lua");
 
         if (!regRow && !jitRow) continue;
 
@@ -547,14 +666,43 @@ function main() {
         }
         const nodeVal = nodeRow?.median_ms !== undefined ? `${nodeRow.median_ms.toFixed(3)} ms` : "-";
         const pyVal = pyRow?.median_ms !== undefined ? `${pyRow.median_ms.toFixed(3)} ms` : "-";
+        const javaVal = javaRow?.median_ms !== undefined ? `${javaRow.median_ms.toFixed(3)} ms` : "-";
+        const luaVal = luaRow?.median_ms !== undefined ? `${luaRow.median_ms.toFixed(3)} ms` : "-";
 
         const wTitle = workloadNames[w] || w;
         const szTitle = sizeNames[sz] || sz;
-        mdLines.push(`| ${wTitle} | ${szTitle} | ${regVal} | ${jitVal} | ${nodeVal} | ${pyVal} |`);
+        mdLines.push(`| ${wTitle} | ${szTitle} | ${regVal} | ${jitVal} | ${nodeVal} | ${pyVal} | ${javaVal} | ${luaVal} |`);
       }
     }
 
-    const mdTable = mdLines.join("\n") + "\n";
+    const formatMemCell = (row) => {
+      if (!row || row.mean_mem_mb === null || row.mean_mem_mb === undefined) return "-";
+      return `${row.mean_mem_mb.toFixed(1)} / ${row.peak_mem_mb.toFixed(1)} MB`;
+    };
+
+    const memLines = [
+      "",
+      "### Bellek Kullanımı (Ortalama / Peak RAM)",
+      "",
+      "| İş yükü | Boyut | Register | JIT | Node.js | Python | Java | Lua |",
+      "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    ];
+    for (const w of uniqueWorkloads) {
+      for (const sz of uniqueSizes) {
+        const regRow = summaries.find(s => s.workload === w && s.size === sz && s.runtime === "register");
+        const jitRow = summaries.find(s => s.workload === w && s.size === sz && s.runtime === "jit");
+        const nodeRow = summaries.find(s => s.workload === w && s.size === sz && s.runtime === "node");
+        const pyRow = summaries.find(s => s.workload === w && s.size === sz && s.runtime === "python");
+        const javaRow = summaries.find(s => s.workload === w && s.size === sz && s.runtime === "java");
+        const luaRow = summaries.find(s => s.workload === w && s.size === sz && s.runtime === "lua");
+        if (!regRow && !jitRow) continue;
+        const wTitle = workloadNames[w] || w;
+        const szTitle = sizeNames[sz] || sz;
+        memLines.push(`| ${wTitle} | ${szTitle} | ${formatMemCell(regRow)} | ${formatMemCell(jitRow)} | ${formatMemCell(nodeRow)} | ${formatMemCell(pyRow)} | ${formatMemCell(javaRow)} | ${formatMemCell(luaRow)} |`);
+      }
+    }
+
+    const mdTable = mdLines.join("\n") + "\n" + memLines.join("\n") + "\n";
     writeFileSync(join(resultDir, "table.md"), mdTable);
 
     console.log("\n" + mdTable);
