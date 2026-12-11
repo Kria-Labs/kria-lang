@@ -61,7 +61,7 @@ impl ReplSession {
                 self.reset();
                 MetaResult::Handled
             }
-            _ if line.starts_with(':') => {
+            _ if line.trim().starts_with(':') => {
                 eprintln!("Unknown command: {}. Type :help for help.", line.trim());
                 MetaResult::Handled
             }
@@ -97,16 +97,33 @@ Commands:
     );
 }
 
-/// Delimiter depth outside of strings and comments.
-fn open_delimiter_depth(source: &str) -> i32 {
+/// Delimiter depth and unclosed literal state outside of complete strings and comments.
+fn scan_delimiter_state(source: &str) -> (i32, bool) {
     let mut depth = 0i32;
     let mut in_string = false;
     let mut in_triple_string = false;
+    let mut in_block_comment = false;
     let mut escape = false;
     let mut chars = source.chars().peekable();
 
     while let Some(ch) = chars.next() {
+        if in_block_comment {
+            if ch == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                in_block_comment = false;
+            }
+            continue;
+        }
+
         if in_triple_string {
+            if escape {
+                escape = false;
+                continue;
+            }
+            if ch == '\\' {
+                escape = true;
+                continue;
+            }
             if ch == '"' && chars.peek() == Some(&'"') {
                 chars.next();
                 if chars.peek() == Some(&'"') {
@@ -144,12 +161,7 @@ fn open_delimiter_depth(source: &str) -> i32 {
 
         if ch == '/' && chars.peek() == Some(&'*') {
             chars.next();
-            while let Some(c) = chars.next() {
-                if c == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    break;
-                }
-            }
+            in_block_comment = true;
             continue;
         }
 
@@ -170,7 +182,20 @@ fn open_delimiter_depth(source: &str) -> i32 {
             _ => {}
         }
     }
-    depth
+    (
+        depth,
+        in_string || in_triple_string || in_block_comment,
+    )
+}
+
+#[cfg(test)]
+fn open_delimiter_depth(source: &str) -> i32 {
+    scan_delimiter_state(source).0
+}
+
+fn needs_more_input(source: &str) -> bool {
+    let (depth, unclosed) = scan_delimiter_state(source);
+    depth > 0 || unclosed
 }
 
 fn read_block(editor: &mut DefaultEditor) -> Result<Option<String>, ReadlineError> {
@@ -191,7 +216,7 @@ fn read_block(editor: &mut DefaultEditor) -> Result<Option<String>, ReadlineErro
             buffer.push('\n');
         }
         buffer.push_str(&line);
-        if open_delimiter_depth(&buffer) <= 0 {
+        if !needs_more_input(&buffer) {
             break;
         }
     }
@@ -243,6 +268,24 @@ mod tests {
         assert_eq!(open_delimiter_depth("print(\"\"\"a\nb\"\"\")"), 0);
         assert_eq!(open_delimiter_depth("/* { */ set x = 1"), 0);
         assert_eq!(open_delimiter_depth("fn f() {\n  return 1\n}"), 0);
+    }
+
+    #[test]
+    fn needs_more_input_handles_unclosed_literals_and_escapes() {
+        assert!(needs_more_input("set s = \"unclosed"));
+        assert!(needs_more_input("set s = \"\"\"unclosed"));
+        assert!(needs_more_input("/* unclosed comment"));
+        assert!(needs_more_input("set s = \"\"\"escaped \\\"\"\""));
+        assert!(!needs_more_input("set s = \"\"\"escaped \\\"\"\"\"\"\""));
+        assert!(!needs_more_input("/* closed */ set x = 1"));
+    }
+
+    #[test]
+    fn meta_commands_handle_leading_whitespace() {
+        let mut session = ReplSession::new();
+        assert!(matches!(session.handle_meta("  :unknown"), MetaResult::Handled));
+        assert!(matches!(session.handle_meta("  :help"), MetaResult::Handled));
+        assert!(matches!(session.handle_meta("  set x = 1"), MetaResult::NotMeta));
     }
 
     #[test]

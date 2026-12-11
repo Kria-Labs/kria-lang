@@ -655,7 +655,6 @@ fn index_to_usize(index: Value) -> Result<usize, String> {
     }
 }
 
-#[cfg(test)]
 fn parse_input_value(input: &str, has_str: bool, has_int: bool, has_float: bool) -> Option<Value> {
     if has_int {
         if let Ok(value) = input.parse::<i64>() {
@@ -671,14 +670,13 @@ fn parse_input_value(input: &str, has_str: bool, has_int: bool, has_float: bool)
         }
     }
 
-    if has_str && input.parse::<i64>().is_err() && input.parse::<f64>().is_err() {
+    if has_str {
         return Some(Value::String(StringValue::from(input)));
     }
 
     None
 }
 
-#[cfg(test)]
 fn read_input_line<R: std::io::BufRead>(reader: &mut R) -> Result<String, String> {
     let mut buffer = String::new();
     let bytes_read = reader
@@ -688,6 +686,63 @@ fn read_input_line<R: std::io::BufRead>(reader: &mut R) -> Result<String, String
         return Err("Input error: end of file reached while waiting for input".to_string());
     }
     Ok(buffer.trim().to_string())
+}
+
+pub(crate) fn read_typed_input(prompt: &Value, type_mask: u8) -> Result<Value, String> {
+    use std::io::{self, Write};
+    let prompt_str = match prompt {
+        Value::String(s) => s.to_string(),
+        _ => return Err("Input prompt must be a string".to_string()),
+    };
+
+    print!("{}", prompt_str);
+    let _ = io::stdout().flush();
+
+    let has_str = (type_mask & 0x01) != 0;
+    let has_int = (type_mask & 0x02) != 0;
+    let has_float = (type_mask & 0x04) != 0;
+    let mut stdin = io::stdin().lock();
+
+    loop {
+        let trimmed = read_input_line(&mut stdin)?;
+        if let Some(value) = parse_input_value(&trimmed, has_str, has_int, has_float) {
+            return Ok(value);
+        }
+
+        eprint!("Invalid input. Expected: ");
+        let mut expected = Vec::new();
+        if has_str {
+            expected.push("string");
+        }
+        if has_int {
+            expected.push("integer");
+        }
+        if has_float {
+            expected.push("float");
+        }
+        eprintln!("{}", expected.join(" or "));
+        eprint!("Try again: ");
+        let _ = io::stderr().flush();
+    }
+}
+
+pub(crate) fn wait_duration(value: &Value) -> Result<std::time::Duration, String> {
+    match value {
+        Value::Number(n) => {
+            if *n < 0 {
+                return Err("wait() requires a non-negative number of milliseconds".to_string());
+            }
+            Ok(std::time::Duration::from_millis(*n as u64))
+        }
+        Value::Float(n) if n.is_finite() && *n >= 0.0 => {
+            std::time::Duration::try_from_secs_f64(*n / 1000.0)
+                .map_err(|_| "wait() duration is too large".to_string())
+        }
+        Value::Float(_) => {
+            Err("wait() requires a finite, non-negative number of milliseconds".to_string())
+        }
+        _ => Err("wait() requires a number (milliseconds)".to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -876,7 +931,9 @@ impl RegisterVM {
         use crate::ast::{BinaryOperator, UnaryOperator};
         use crate::register::{SsaInstruction, SsaTerminator};
 
-        let local_base = self.prepare_frame(frame_base, function, args);
+        let mut function = function;
+        let mut upvalues = Rc::clone(upvalues);
+        let mut local_base = self.prepare_frame(frame_base, function, args);
         let mut current = crate::register::BlockId(0);
         loop {
             let block_index = current.0 as usize;
@@ -1104,24 +1161,16 @@ impl RegisterVM {
                     SsaInstruction::Print { value } => {
                         println!("{}", self.frames[frame_base + value.0 as usize]);
                     }
-                    SsaInstruction::Input { dst, prompt, .. } => {
-                        println!("{}", self.frames[frame_base + prompt.0 as usize]);
-                        let mut line = String::new();
-                        std::io::stdin()
-                            .read_line(&mut line)
-                            .map_err(|error| error.to_string())?;
-                        self.frames[frame_base + dst.0 as usize] = if line.is_empty() {
-                            Value::Null
-                        } else {
-                            let line = line.trim().to_string();
-                            match line.parse::<i64>() {
-                                Ok(value) => Value::Number(value),
-                                Err(_) => match line.parse::<f64>() {
-                                    Ok(value) => Value::Float(value),
-                                    Err(_) => Value::String(StringValue::from(line)),
-                                },
-                            }
-                        };
+                    SsaInstruction::Input {
+                        dst,
+                        prompt,
+                        type_mask,
+                    } => {
+                        let value = read_typed_input(
+                            &self.frames[frame_base + prompt.0 as usize],
+                            *type_mask,
+                        )?;
+                        self.frames[frame_base + dst.0 as usize] = value;
                     }
                     SsaInstruction::CallDirect {
                         dst,
@@ -1293,9 +1342,13 @@ impl RegisterVM {
                             &self.frames[frame_base + index.0 as usize],
                         ) {
                             (Value::Array(array), Value::Number(index)) => {
-                                if *index >= 0 {
-                                    let _ = array.set_at(*index as usize, stored);
+                                if *index < 0 {
+                                    return Err("Array index must be non-negative".to_string());
                                 }
+                                array.set_at(*index as usize, stored)?;
+                            }
+                            (Value::Array(_), other) => {
+                                return Err(format!("Array index must be a number, found {:?}", other));
                             }
                             (Value::Object(object), Value::String(index)) => {
                                 let mut fields = object.fields.borrow_mut();
@@ -1304,7 +1357,12 @@ impl RegisterVM {
                                     .shape_version
                                     .set(object.shape_version.get().wrapping_add(1));
                             }
-                            _ => {}
+                            (Value::Object(_), other) => {
+                                return Err(format!("Object key must be a string, found {:?}", other));
+                            }
+                            (other, _) => {
+                                return Err(format!("Cannot index-assign into {:?}", other));
+                            }
                         }
                     }
                     SsaInstruction::PropertyGet {
@@ -1365,6 +1423,11 @@ impl RegisterVM {
                             object
                                 .shape_version
                                 .set(object.shape_version.get().wrapping_add(1));
+                        } else {
+                            return Err(format!(
+                                "Cannot set property '{}' on non-object",
+                                member
+                            ));
                         }
                     }
                     SsaInstruction::ArrayLen { dst, object } => {
@@ -1376,14 +1439,15 @@ impl RegisterVM {
                     }
                     SsaInstruction::ArrayPush { object, value } => {
                         let stored = self.frames[frame_base + value.0 as usize].clone();
-                        if let Value::Array(array) = &self.frames[frame_base + object.0 as usize] {
-                            let _ = array.push(stored);
+                        match &self.frames[frame_base + object.0 as usize] {
+                            Value::Array(array) => array.push(stored)?,
+                            other => return Err(format!("push() expects an array, found {:?}", other)),
                         }
                     }
                     SsaInstruction::ArrayPop { dst, object } => {
                         let result = match &self.frames[frame_base + object.0 as usize] {
-                            Value::Array(array) => array.pop().unwrap_or(Value::Null),
-                            _ => Value::Null,
+                            Value::Array(array) => array.pop()?,
+                            other => return Err(format!("pop() expects an array, found {:?}", other)),
                         };
                         self.frames[frame_base + dst.0 as usize] = result;
                     }
@@ -1463,13 +1527,8 @@ impl RegisterVM {
                             Value::String(StringValue::from(type_name));
                     }
                     SsaInstruction::Wait { dst, value } => {
-                        if let Value::Number(milliseconds) =
-                            self.frames[frame_base + value.0 as usize]
-                        {
-                            std::thread::sleep(std::time::Duration::from_millis(
-                                milliseconds.max(0) as u64,
-                            ));
-                        }
+                        let duration = wait_duration(&self.frames[frame_base + value.0 as usize])?;
+                        std::thread::sleep(duration);
                         self.frames[frame_base + dst.0 as usize] = Value::Null;
                     }
                     SsaInstruction::AddGlobal { slot, delta } => {
@@ -1577,16 +1636,12 @@ impl RegisterVM {
                     for value in args {
                         tail_args.push(self.frames[frame_base + value.0 as usize].clone());
                     }
-                    let empty_captures = Rc::new(RefCell::new(Vec::new()));
-                    let result = self.execute_function(
-                        callee_function,
-                        frame_base,
-                        &tail_args,
-                        &empty_captures,
-                        functions,
-                    )?;
+                    local_base = self.prepare_frame(frame_base, callee_function, &tail_args);
                     self.call_args = tail_args;
-                    return Ok(result);
+                    function = callee_function;
+                    upvalues = Rc::new(RefCell::new(Vec::new()));
+                    current = crate::register::BlockId(0);
+                    continue;
                 }
             }
         }
@@ -2767,7 +2822,27 @@ mod tests {
             parse_input_value("word", true, false, true),
             Some(Value::String(StringValue::from("word")))
         );
+        assert_eq!(
+            parse_input_value("34000", true, false, false),
+            Some(Value::String(StringValue::from("34000")))
+        );
         assert_eq!(parse_input_value("1e999", false, false, true), None);
+    }
+
+    #[test]
+    fn wait_duration_supports_floats_and_rejects_invalid() {
+        assert_eq!(
+            wait_duration(&Value::Number(10)).unwrap(),
+            std::time::Duration::from_millis(10)
+        );
+        assert_eq!(
+            wait_duration(&Value::Float(1.5)).unwrap(),
+            std::time::Duration::from_secs_f64(0.0015)
+        );
+        assert!(wait_duration(&Value::Number(-1)).is_err());
+        assert!(wait_duration(&Value::Float(-0.5)).is_err());
+        assert!(wait_duration(&Value::Float(f64::NAN)).is_err());
+        assert!(wait_duration(&Value::String(StringValue::from("10"))).is_err());
     }
 
     #[test]

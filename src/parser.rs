@@ -52,19 +52,32 @@ impl Parser {
     }
 
     pub fn parse(&mut self) -> Result<Vec<Statement>, String> {
-        if let Some(Token::InvalidCharacter {
-            character,
-            line,
-            column,
-        }) = self
-            .tokens
-            .iter()
-            .find(|token| matches!(token, Token::InvalidCharacter { .. }))
-        {
-            return Err(format!(
-                "Lexical error at line {}, column {}: unexpected character '{}'",
-                line, column, character
-            ));
+        for token in &self.tokens {
+            match token {
+                Token::InvalidCharacter {
+                    character,
+                    line,
+                    column,
+                } => {
+                    return Err(format!(
+                        "Lexical error at line {}, column {}: unexpected character '{}'",
+                        line, column, character
+                    ));
+                }
+                Token::UnterminatedString { line, column } => {
+                    return Err(format!(
+                        "Lexical error at line {}, column {}: unterminated string literal",
+                        line, column
+                    ));
+                }
+                Token::UnterminatedComment { line, column } => {
+                    return Err(format!(
+                        "Lexical error at line {}, column {}: unterminated block comment",
+                        line, column
+                    ));
+                }
+                _ => {}
+            }
         }
 
         let mut statements = Vec::new();
@@ -127,6 +140,8 @@ impl Parser {
             | Token::True
             | Token::False
             | Token::Null
+            | Token::Minus
+            | Token::Not
             | Token::LParen
             | Token::LBracket
             | Token::Hash
@@ -208,6 +223,18 @@ impl Parser {
         })
     }
 
+    fn has_token_after_newlines(&self, target: &Token) -> bool {
+        let mut idx = self.position;
+        while let Some(tok) = self.tokens.get(idx) {
+            if tok == &Token::Newline {
+                idx += 1;
+            } else {
+                return std::mem::discriminant(tok) == std::mem::discriminant(target);
+            }
+        }
+        false
+    }
+
     fn parse_while_statement(&mut self) -> Result<Statement, String> {
         self.expect(Token::While)?;
         let condition = self.parse_expression()?;
@@ -215,6 +242,7 @@ impl Parser {
             self.advance();
         }
         let body = self.parse_block()?;
+        self.expect_statement_end()?;
 
         Ok(Statement::While { condition, body })
     }
@@ -227,33 +255,34 @@ impl Parser {
         }
         let true_branch = self.parse_block()?;
 
-        while self.current_token() == &Token::Newline {
-            self.advance();
-        }
-
         let mut branches = vec![(condition, true_branch)];
         let mut else_branch = None;
 
-        while let Token::ElseIf = self.current_token() {
+        while self.has_token_after_newlines(&Token::ElseIf) {
+            while self.current_token() == &Token::Newline {
+                self.advance();
+            }
             self.advance();
             let condition = self.parse_expression()?;
             while self.current_token() == &Token::Newline {
                 self.advance();
             }
             let branch = self.parse_block()?;
-            while self.current_token() == &Token::Newline {
-                self.advance();
-            }
             branches.push((condition, branch));
         }
 
-        if let Token::Else = self.current_token() {
+        if self.has_token_after_newlines(&Token::Else) {
+            while self.current_token() == &Token::Newline {
+                self.advance();
+            }
             self.advance();
             while self.current_token() == &Token::Newline {
                 self.advance();
             }
             else_branch = Some(self.parse_block()?);
         }
+
+        self.expect_statement_end()?;
 
         Ok(Statement::If {
             branches,
@@ -390,10 +419,7 @@ impl Parser {
                 if self.current_token() == &Token::RParen {
                     break;
                 }
-                // Allow comma-separated parameters (optional)
-                if matches!(self.current_token(), Token::Comma) {
-                    self.advance();
-                }
+                self.expect(Token::Comma)?;
             } else {
                 return Err("Expected parameter name".to_string());
             }
@@ -441,14 +467,24 @@ impl Parser {
     fn parse_equality(&mut self) -> Result<Expression, String> {
         let mut left = self.parse_comparison()?;
 
-        while let Token::EqualEqual = self.current_token() {
-            self.advance();
-            let right = self.parse_comparison()?;
-            left = Expression::BinaryOp {
-                left: Box::new(left),
-                op: BinaryOperator::Equals,
-                right: Box::new(right),
+        loop {
+            let op = match self.current_token() {
+                Token::EqualEqual => Some(BinaryOperator::Equals),
+                Token::NotEqual => Some(BinaryOperator::NotEquals),
+                _ => None,
             };
+
+            if let Some(op) = op {
+                self.advance();
+                let right = self.parse_comparison()?;
+                left = Expression::BinaryOp {
+                    left: Box::new(left),
+                    op,
+                    right: Box::new(right),
+                };
+                continue;
+            }
+            break;
         }
 
         Ok(left)
@@ -463,7 +499,6 @@ impl Parser {
                 Token::Less => Some(BinaryOperator::LessThan),
                 Token::GreaterEqual => Some(BinaryOperator::GreaterOrEqual),
                 Token::LessEqual => Some(BinaryOperator::LessOrEqual),
-                Token::NotEqual => Some(BinaryOperator::NotEquals),
                 _ => None,
             };
 
@@ -630,8 +665,9 @@ impl Parser {
                 if self.current_token() == &Token::RBrace {
                     break;
                 }
-                if self.current_token() == &Token::Comma {
-                    self.advance();
+                self.expect(Token::Comma)?;
+                if self.current_token() == &Token::RBrace {
+                    break;
                 }
             }
         }
@@ -648,8 +684,9 @@ impl Parser {
                 if self.current_token() == &Token::RBracket {
                     break;
                 }
-                if self.current_token() == &Token::Comma {
-                    self.advance();
+                self.expect(Token::Comma)?;
+                if self.current_token() == &Token::RBracket {
+                    break;
                 }
             }
         }
@@ -768,9 +805,7 @@ impl Parser {
                 break;
             }
 
-            if matches!(self.current_token(), Token::Comma) {
-                self.advance();
-            }
+            self.expect(Token::Comma)?;
         }
 
         Ok(args)
@@ -854,5 +889,78 @@ mod tests {
             error,
             "Lexical error at line 1, column 7: unexpected character '@'"
         );
+    }
+
+    #[test]
+    fn not_equal_has_same_precedence_as_equal() {
+        let tokens = Lexer::new("set x = 1 == 2 != 3").tokenize();
+        let statements = Parser::new(tokens).parse().expect("parse equality chain");
+        assert!(matches!(
+            &statements[0],
+            Statement::Assignment {
+                value: Expression::BinaryOp {
+                    op: BinaryOperator::NotEquals,
+                    left,
+                    ..
+                },
+                ..
+            } if matches!(left.as_ref(), Expression::BinaryOp { op: BinaryOperator::Equals, .. })
+        ));
+    }
+
+    #[test]
+    fn requires_commas_in_lists_objects_params_and_args() {
+        for bad in [
+            "set a = [1 2]",
+            "set o = { a: 1 b: 2 }",
+            "fn f(a b) { return a }",
+            "print(1 2)",
+        ] {
+            let tokens = Lexer::new(bad).tokenize();
+            assert!(
+                Parser::new(tokens).parse().is_err(),
+                "expected parse error for: {}",
+                bad
+            );
+        }
+
+        for good in [
+            "set a = [1, 2,]",
+            "set o = { a: 1, b: 2, }",
+            "fn f(a, b,) { return a }",
+            "f(1,)",
+        ] {
+            let tokens = Lexer::new(good).tokenize();
+            Parser::new(tokens).parse().expect(good);
+        }
+    }
+
+    #[test]
+    fn parses_standalone_unary_statements_and_enforces_block_ends() {
+        let tokens = Lexer::new("-5\nnot true").tokenize();
+        let statements = Parser::new(tokens).parse().expect("parse unary statements");
+        assert_eq!(statements.len(), 2);
+
+        for bad in ["if true {} if false {}", "while false {} print(1)"] {
+            let tokens = Lexer::new(bad).tokenize();
+            assert!(
+                Parser::new(tokens).parse().is_err(),
+                "expected statement-end error for: {}",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn reports_unterminated_string_and_comment_errors() {
+        let err1 = Parser::new(Lexer::new("set s = \"abc").tokenize())
+            .parse()
+            .unwrap_err();
+        assert!(err1.contains("unterminated string literal"));
+
+        let err2 = Parser::new(Lexer::new("/* abc").tokenize())
+            .parse()
+            .unwrap_err();
+        assert!(err2.contains("unterminated block comment"));
     }
 }

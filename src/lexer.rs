@@ -34,6 +34,14 @@ pub enum Token {
         line: usize,
         column: usize,
     },
+    UnterminatedString {
+        line: usize,
+        column: usize,
+    },
+    UnterminatedComment {
+        line: usize,
+        column: usize,
+    },
 
     // Operators
     Plus,
@@ -138,14 +146,16 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn read_string(&mut self) -> String {
+    fn read_string(&mut self) -> Token {
+        let start_line = self.line;
+        let start_column = self.column;
         self.advance(); // Skip opening quote
         let mut result = String::new();
 
         while let Some(ch) = self.current_char() {
             if ch == '"' {
                 self.advance();
-                break;
+                return Token::String(result);
             } else if ch == '\\' {
                 self.push_escape_char(&mut result);
             } else {
@@ -154,10 +164,13 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        result
+        Token::UnterminatedString {
+            line: start_line,
+            column: start_column,
+        }
     }
 
-    fn read_triple_string(&mut self) -> String {
+    fn read_triple_string(&mut self, start_line: usize, start_column: usize) -> Token {
         let mut result = String::new();
 
         while self.current_char().is_some() {
@@ -166,7 +179,7 @@ impl<'a> Lexer<'a> {
                 self.advance();
                 if self.current_char() == Some('"') {
                     self.advance();
-                    break;
+                    return Token::String(result);
                 }
                 result.push('"');
                 result.push('"');
@@ -183,20 +196,24 @@ impl<'a> Lexer<'a> {
             result.push(ch);
         }
 
-        result
+        Token::UnterminatedString {
+            line: start_line,
+            column: start_column,
+        }
     }
 
-    fn skip_block_comment(&mut self) {
+    fn skip_block_comment(&mut self) -> bool {
         self.advance(); // /
         self.advance(); // *
         while let Some(ch) = self.current_char() {
             if ch == '*' && self.peek_char() == Some('/') {
                 self.advance();
                 self.advance();
-                break;
+                return true;
             }
             self.advance();
         }
+        false
     }
 
     fn read_number(&mut self) -> Token {
@@ -342,7 +359,14 @@ impl<'a> Lexer<'a> {
                             }
                             continue;
                         } else if self.peek_char() == Some('*') {
-                            self.skip_block_comment();
+                            let start_line = self.line;
+                            let start_column = self.column;
+                            if !self.skip_block_comment() {
+                                return Token::UnterminatedComment {
+                                    line: start_line,
+                                    column: start_column,
+                                };
+                            }
                             continue;
                         } else {
                             self.advance();
@@ -438,18 +462,20 @@ impl<'a> Lexer<'a> {
                         return Token::Newline;
                     }
                     '"' => {
+                        let start_line = self.line;
+                        let start_column = self.column;
                         if self.peek_char() == Some('"') {
                             self.advance();
                             if self.current_char() == Some('"') {
                                 self.advance();
                                 if self.current_char() == Some('"') {
                                     self.advance();
-                                    return Token::String(self.read_triple_string());
+                                    return self.read_triple_string(start_line, start_column);
                                 }
                                 return Token::String(String::new());
                             }
                         }
-                        return Token::String(self.read_string());
+                        return self.read_string();
                     }
                     _ if ch.is_ascii_digit() => return self.read_number(),
                     _ if ch.is_alphabetic() || ch == '_' => {
@@ -575,6 +601,21 @@ mod tests {
             character: '@',
             line: 2,
             column: 7,
+        }));
+    }
+
+    #[test]
+    fn unterminated_strings_and_comments_report_position() {
+        let str_tokens = Lexer::new("set s = \"hello").tokenize();
+        assert!(str_tokens.contains(&Token::UnterminatedString { line: 1, column: 9 }));
+
+        let triple_tokens = Lexer::new("set s = \"\"\"hello\nworld").tokenize();
+        assert!(triple_tokens.contains(&Token::UnterminatedString { line: 1, column: 9 }));
+
+        let comment_tokens = Lexer::new("set x = 1\n/* unclosed").tokenize();
+        assert!(comment_tokens.contains(&Token::UnterminatedComment {
+            line: 2,
+            column: 1
         }));
     }
 }

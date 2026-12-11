@@ -311,3 +311,77 @@ fn test_jit_call_depth_is_released_after_returning() {
     assert_eq!(result, Ok(()));
     assert!(matches!(global("total"), crate::vm::Value::Number(18000)));
 }
+
+#[test]
+fn test_jit_and_or_short_circuit_and_truthiness_parity() {
+    let source = "set calls = 0\n\
+                  fn bump() {\nset calls = calls + 1\nreturn true\n}\n\
+                  set a = false and bump()\n\
+                  set b = true or bump()\n\
+                  set c = 1 and true\n\
+                  set d = 0 or false\n\
+                  set e = 0 or 5\n\
+                  set f = 2 and 3\n";
+    let (result, global) = run_jit_globals(source);
+    assert_eq!(result, Ok(()));
+    assert!(matches!(global("calls"), crate::vm::Value::Number(0)));
+    assert!(matches!(global("a"), crate::vm::Value::Boolean(false)));
+    assert!(matches!(global("b"), crate::vm::Value::Boolean(true)));
+    assert!(matches!(global("c"), crate::vm::Value::Boolean(true)));
+    assert!(matches!(global("d"), crate::vm::Value::Boolean(false)));
+    assert!(matches!(global("e"), crate::vm::Value::Boolean(true)));
+    assert!(matches!(global("f"), crate::vm::Value::Boolean(true)));
+}
+
+#[test]
+fn test_jit_tail_call_exceeds_max_call_depth() {
+    let depth = crate::vm::MAX_CALL_DEPTH + 1500;
+    let source = format!(
+        "fn countdown(n, acc) {{\n\
+         if (n <= 0) {{ return acc }}\n\
+         return countdown(n - 1, acc + 1)\n\
+         }}\n\
+         set r = countdown({}, 0)\n",
+        depth
+    );
+    let (result, global) = run_jit_globals(&source);
+    assert_eq!(result, Ok(()));
+    assert!(matches!(global("r"), crate::vm::Value::Number(n) if n == depth as i64));
+}
+
+#[test]
+fn test_jit_immutable_array_oob_and_wait_errors_match_vm() {
+    for (src, expected_substr) in [
+        ("set a = #[1, 2]\na[0] = 9\n", "immutable"),
+        ("set a = [1, 2]\na[5] = 9\n", "out of bounds"),
+        ("set a = [1, 2]\na[-1] = 9\n", "non-negative"),
+        ("set a = #[1, 2]\npush(a, 3)\n", "immutable"),
+        ("set a = #[1, 2]\npop(a)\n", "immutable"),
+        ("set a = []\npop(a)\n", "empty"),
+        ("wait(-1)\n", "non-negative"),
+    ] {
+        let (res, _) = run_jit_globals(src);
+        let err = res.expect_err(src);
+        assert!(
+            err.contains(expected_substr),
+            "expected '{}' in error '{}'",
+            expected_substr,
+            err
+        );
+    }
+
+    let (ok_wait, _) = run_jit_globals("wait(0.5)\n");
+    assert_eq!(ok_wait, Ok(()));
+}
+
+#[test]
+fn test_jit_loop_scalar_type_change_fallback() {
+    let source = "set i = 0\n\
+                  while (i < 5) {\n\
+                  if (i == 2) { set i = 2.5 }\n\
+                  set i = i + 1\n\
+                  }\n";
+    let (result, global) = run_jit_globals(source);
+    assert_eq!(result, Ok(()));
+    assert!(matches!(global("i"), crate::vm::Value::Float(v) if (v - 5.5).abs() < 1e-9));
+}

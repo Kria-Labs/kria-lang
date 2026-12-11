@@ -789,7 +789,9 @@ ret_true:
                             ));
                         }
                         BinaryOperator::And | BinaryOperator::Or => {
-                            s.push_str(&format!("  %bi_val_{tmp} = {{ i64 0, i64 0 }}\n"));
+                            s.push_str(&format!(
+                                "  %bi_val_{tmp} = insertvalue %Value {{ i64 3, i64 0 }}, i64 0, 1\n"
+                            ));
                         }
                     }
                     s.push_str(&format!(
@@ -1803,6 +1805,16 @@ ret_true:
                         "  %ag_v_{tmp} = load %Value, %Value* %ag_sl_{tmp}\n"
                     ));
                     s.push_str(&format!(
+                        "  %ag_tag_{tmp} = extractvalue %Value %ag_v_{tmp}, 0\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %ag_is_int_{tmp} = icmp eq i64 %ag_tag_{tmp}, 1\n"
+                    ));
+                    s.push_str(&format!(
+                        "  br i1 %ag_is_int_{tmp}, label %ag_fast_{tmp}, label %ag_slow_{tmp}\n"
+                    ));
+                    s.push_str(&format!("ag_fast_{tmp}:\n"));
+                    s.push_str(&format!(
                         "  %ag_num_{tmp} = extractvalue %Value %ag_v_{tmp}, 1\n"
                     ));
                     s.push_str(&format!(
@@ -1815,6 +1827,26 @@ ret_true:
                     s.push_str(&format!(
                         "  store %Value %ag_new_v_{tmp}, %Value* %ag_sl_{tmp}\n"
                     ));
+                    s.push_str(&format!("  br label %ag_done_{tmp}\n"));
+                    s.push_str(&format!("ag_slow_{tmp}:\n"));
+                    s.push_str(&format!(
+                        "  %ag_fn_ptr_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 2\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %ag_fn_{tmp} = load %Value (%Context*, i32, %Value, %Value)*, %Value (%Context*, i32, %Value, %Value)** %ag_fn_ptr_{tmp}\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %ag_delta_{tmp} = insertvalue %Value {{ i64 1, i64 0 }}, i64 {}, 1\n",
+                        delta
+                    ));
+                    s.push_str(&format!(
+                        "  %ag_slow_v_{tmp} = call %Value %ag_fn_{tmp}(%Context* %ctx, i32 0, %Value %ag_v_{tmp}, %Value %ag_delta_{tmp})\n"
+                    ));
+                    s.push_str(&format!(
+                        "  store %Value %ag_slow_v_{tmp}, %Value* %ag_sl_{tmp}\n"
+                    ));
+                    s.push_str(&format!("  br label %ag_done_{tmp}\n"));
+                    s.push_str(&format!("ag_done_{tmp}:\n"));
                 }
                 SsaInstruction::AddLocal { slot, delta } => {
                     let tmp = self.fresh_id();
@@ -1822,6 +1854,16 @@ ret_true:
                         "  %al_v_{tmp} = load %Value, %Value* %local_{}\n",
                         slot
                     ));
+                    s.push_str(&format!(
+                        "  %al_tag_{tmp} = extractvalue %Value %al_v_{tmp}, 0\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %al_is_int_{tmp} = icmp eq i64 %al_tag_{tmp}, 1\n"
+                    ));
+                    s.push_str(&format!(
+                        "  br i1 %al_is_int_{tmp}, label %al_fast_{tmp}, label %al_slow_{tmp}\n"
+                    ));
+                    s.push_str(&format!("al_fast_{tmp}:\n"));
                     s.push_str(&format!(
                         "  %al_num_{tmp} = extractvalue %Value %al_v_{tmp}, 1\n"
                     ));
@@ -1836,6 +1878,27 @@ ret_true:
                         "  store %Value %al_new_v_{tmp}, %Value* %local_{}\n",
                         slot
                     ));
+                    s.push_str(&format!("  br label %al_done_{tmp}\n"));
+                    s.push_str(&format!("al_slow_{tmp}:\n"));
+                    s.push_str(&format!(
+                        "  %al_fn_ptr_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 2\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %al_fn_{tmp} = load %Value (%Context*, i32, %Value, %Value)*, %Value (%Context*, i32, %Value, %Value)** %al_fn_ptr_{tmp}\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %al_delta_{tmp} = insertvalue %Value {{ i64 1, i64 0 }}, i64 {}, 1\n",
+                        delta
+                    ));
+                    s.push_str(&format!(
+                        "  %al_slow_v_{tmp} = call %Value %al_fn_{tmp}(%Context* %ctx, i32 0, %Value %al_v_{tmp}, %Value %al_delta_{tmp})\n"
+                    ));
+                    s.push_str(&format!(
+                        "  store %Value %al_slow_v_{tmp}, %Value* %local_{}\n",
+                        slot
+                    ));
+                    s.push_str(&format!("  br label %al_done_{tmp}\n"));
+                    s.push_str(&format!("al_done_{tmp}:\n"));
                 }
                 SsaInstruction::AppendStringGlobal { slot, suffix } => {
                     let tmp = self.fresh_id();
@@ -1886,6 +1949,17 @@ ret_true:
                         ));
                     }
                     s.push_str(&format!(
+                        "  %lic_tag_{tmp} = extractvalue %Value %lic_cur_{tmp}, 0\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %lic_is_int_{tmp} = icmp eq i64 %lic_tag_{tmp}, 1\n"
+                    ));
+                    s.push_str(&format!(
+                        "  br i1 %lic_is_int_{tmp}, label %loop_inc_fast_{tmp}, label %loop_inc_slow_{tmp}\n"
+                    ));
+
+                    s.push_str(&format!("loop_inc_fast_{tmp}:\n"));
+                    s.push_str(&format!(
                         "  %lic_num_{tmp} = extractvalue %Value %lic_cur_{tmp}, 1\n"
                     ));
                     s.push_str(&format!(
@@ -1912,6 +1986,72 @@ ret_true:
                     } else {
                         s.push_str(&format!(
                             "  store %Value %lic_new_v_{tmp}, %Value* %lic_sl_{tmp}\n"
+                        ));
+                    }
+                    s.push_str(&format!("  br label %loop_inc_cond_{tmp}\n"));
+
+                    s.push_str(&format!("loop_inc_slow_{tmp}:\n"));
+                    s.push_str(&format!(
+                        "  %lic_fn_ptr_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 2\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %lic_fn_{tmp} = load %Value (%Context*, i32, %Value, %Value)*, %Value (%Context*, i32, %Value, %Value)** %lic_fn_ptr_{tmp}\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %lic_lim_v_{tmp} = insertvalue %Value {{ i64 1, i64 0 }}, i64 {}, 1\n",
+                        limit
+                    ));
+                    s.push_str(&format!(
+                        "  %lic_cmp_v_{tmp} = call %Value %lic_fn_{tmp}(%Context* %ctx, i32 7, %Value %lic_cur_{tmp}, %Value %lic_lim_v_{tmp})\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %lic_err_p1_{tmp} = getelementptr %Context, %Context* %ctx, i32 0, i32 3\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %lic_err1_{tmp} = load i32, i32* %lic_err_p1_{tmp}\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %lic_has_err1_{tmp} = icmp ne i32 %lic_err1_{tmp}, 0\n"
+                    ));
+                    s.push_str(&format!(
+                        "  br i1 %lic_has_err1_{tmp}, label %kria_err_exit, label %loop_inc_slow_chk_{tmp}\n"
+                    ));
+                    s.push_str(&format!("loop_inc_slow_chk_{tmp}:\n"));
+                    s.push_str(&format!(
+                        "  %lic_slow_go_{tmp} = call i1 @kria_is_truthy(%Value %lic_cmp_v_{tmp})\n"
+                    ));
+                    s.push_str(&format!(
+                        "  br i1 %lic_slow_go_{tmp}, label %loop_inc_slow_body_{tmp}, label %loop_inc_exit_{tmp}\n"
+                    ));
+                    s.push_str(&format!("loop_inc_slow_body_{tmp}:\n"));
+                    s.push_str(&format!(
+                        "  %lic_step_v_{tmp} = insertvalue %Value {{ i64 1, i64 0 }}, i64 {}, 1\n",
+                        step
+                    ));
+                    s.push_str(&format!(
+                        "  %lic_next_slow_{tmp} = call %Value %lic_fn_{tmp}(%Context* %ctx, i32 0, %Value %lic_cur_{tmp}, %Value %lic_step_v_{tmp})\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %lic_err_p2_{tmp} = getelementptr %Context, %Context* %ctx, i32 0, i32 3\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %lic_err2_{tmp} = load i32, i32* %lic_err_p2_{tmp}\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %lic_has_err2_{tmp} = icmp ne i32 %lic_err2_{tmp}, 0\n"
+                    ));
+                    s.push_str(&format!(
+                        "  br i1 %lic_has_err2_{tmp}, label %kria_err_exit, label %loop_inc_slow_store_{tmp}\n"
+                    ));
+                    s.push_str(&format!("loop_inc_slow_store_{tmp}:\n"));
+                    if *local {
+                        s.push_str(&format!(
+                            "  store %Value %lic_next_slow_{tmp}, %Value* %local_{}\n",
+                            slot
+                        ));
+                    } else {
+                        s.push_str(&format!(
+                            "  store %Value %lic_next_slow_{tmp}, %Value* %lic_sl_{tmp}\n"
                         ));
                     }
                     s.push_str(&format!("  br label %loop_inc_cond_{tmp}\n"));
@@ -1990,6 +2130,16 @@ ret_true:
                     ));
                 }
                 s.push_str(&format!(
+                    "  %clc_tag_{tmp} = extractvalue %Value %clc_v_{tmp}, 0\n"
+                ));
+                s.push_str(&format!(
+                    "  %clc_is_int_{tmp} = icmp eq i64 %clc_tag_{tmp}, 1\n"
+                ));
+                s.push_str(&format!(
+                    "  br i1 %clc_is_int_{tmp}, label %clc_fast_{tmp}, label %clc_slow_{tmp}\n"
+                ));
+                s.push_str(&format!("clc_fast_{tmp}:\n"));
+                s.push_str(&format!(
                     "  %clc_num_{tmp} = extractvalue %Value %clc_v_{tmp}, 1\n"
                 ));
                 s.push_str(&format!(
@@ -1998,6 +2148,40 @@ ret_true:
                 ));
                 s.push_str(&format!(
                     "  br i1 %clc_cmp_{tmp}, label %block_{}, label %block_{}\n",
+                    then_block.0, else_block.0
+                ));
+                s.push_str(&format!("clc_slow_{tmp}:\n"));
+                s.push_str(&format!(
+                    "  %clc_fn_ptr_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 2\n"
+                ));
+                s.push_str(&format!(
+                    "  %clc_fn_{tmp} = load %Value (%Context*, i32, %Value, %Value)*, %Value (%Context*, i32, %Value, %Value)** %clc_fn_ptr_{tmp}\n"
+                ));
+                s.push_str(&format!(
+                    "  %clc_lim_v_{tmp} = insertvalue %Value {{ i64 1, i64 0 }}, i64 {}, 1\n",
+                    limit
+                ));
+                s.push_str(&format!(
+                    "  %clc_cmp_v_{tmp} = call %Value %clc_fn_{tmp}(%Context* %ctx, i32 7, %Value %clc_v_{tmp}, %Value %clc_lim_v_{tmp})\n"
+                ));
+                s.push_str(&format!(
+                    "  %clc_err_p_{tmp} = getelementptr %Context, %Context* %ctx, i32 0, i32 3\n"
+                ));
+                s.push_str(&format!(
+                    "  %clc_err_{tmp} = load i32, i32* %clc_err_p_{tmp}\n"
+                ));
+                s.push_str(&format!(
+                    "  %clc_has_err_{tmp} = icmp ne i32 %clc_err_{tmp}, 0\n"
+                ));
+                s.push_str(&format!(
+                    "  br i1 %clc_has_err_{tmp}, label %kria_err_exit, label %clc_slow_br_{tmp}\n"
+                ));
+                s.push_str(&format!("clc_slow_br_{tmp}:\n"));
+                s.push_str(&format!(
+                    "  %clc_slow_go_{tmp} = call i1 @kria_is_truthy(%Value %clc_cmp_v_{tmp})\n"
+                ));
+                s.push_str(&format!(
+                    "  br i1 %clc_slow_go_{tmp}, label %block_{}, label %block_{}\n",
                     then_block.0, else_block.0
                 ));
             }

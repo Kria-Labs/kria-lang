@@ -818,25 +818,34 @@ impl FunctionLowerer {
                 let _ = self.lower_expression(expression)?;
             }
             Statement::Return(expression) => {
-                if let Some(Expression::Call { callee, args }) = expression.as_ref() {
-                    if let Expression::Identifier(name) = callee.as_ref() {
-                        let function_index =
-                            if matches!(self.lookup_variable(name), Some(Variable::Global(_))) {
-                                self.static_function_index(name)
-                            } else {
-                                None
-                            };
-                        if let Some(function_index) = function_index {
-                            let mut values = Vec::with_capacity(args.len());
-                            for arg in args {
-                                values.push(self.lower_expression(arg)?);
-                            }
-                            self.current_mut().terminator = SsaTerminator::TailCall {
-                                function_index,
-                                args: values,
-                            };
-                            return Ok(());
+                let tail_target = match expression.as_ref() {
+                    Some(Expression::Call { callee, args }) => {
+                        if let Expression::Identifier(name) = callee.as_ref() {
+                            Some((name, args))
+                        } else {
+                            None
                         }
+                    }
+                    Some(Expression::FunctionCall { name, args }) => Some((name, args)),
+                    _ => None,
+                };
+                if let Some((name, args)) = tail_target {
+                    let function_index =
+                        if matches!(self.lookup_variable(name), Some(Variable::Global(_))) {
+                            self.static_function_index(name)
+                        } else {
+                            None
+                        };
+                    if let Some(function_index) = function_index {
+                        let mut values = Vec::with_capacity(args.len());
+                        for arg in args {
+                            values.push(self.lower_expression(arg)?);
+                        }
+                        self.current_mut().terminator = SsaTerminator::TailCall {
+                            function_index,
+                            args: values,
+                        };
+                        return Ok(());
                     }
                 }
                 let value = match expression {
@@ -1768,6 +1777,19 @@ impl FunctionLowerer {
             });
         }
 
+        let global_slot = if self.is_module {
+            let mut ctx = self.module.context.borrow_mut();
+            let slot = ctx.resolve_global(name);
+            let key = ctx.qualify(name);
+            if ctx.function_globals.contains_key(&key) {
+                ctx.inline_blocked.insert(key.clone());
+            }
+            ctx.function_globals.insert(key, function_index);
+            Some(slot)
+        } else {
+            None
+        };
+
         let mut function = FunctionLowerer {
             module: self.module.clone(),
             current: BlockId(0),
@@ -1787,7 +1809,10 @@ impl FunctionLowerer {
             });
         }
         function.lower_statements(body)?;
-        if !matches!(function.current_mut().terminator, SsaTerminator::Return(_)) {
+        if !matches!(
+            function.current_mut().terminator,
+            SsaTerminator::Return(_) | SsaTerminator::TailCall { .. }
+        ) {
             let null = function.fresh_value();
             function.emit(SsaInstruction::Null { dst: null });
             function.current_mut().terminator = SsaTerminator::Return(Some(null));
@@ -1805,13 +1830,6 @@ impl FunctionLowerer {
                     .resize(function_index as usize + 1, ssa_function.clone());
             }
             ctx.module_functions[function_index as usize] = ssa_function;
-            if self.is_module {
-                let key = ctx.qualify(name);
-                if ctx.function_globals.contains_key(&key) {
-                    ctx.inline_blocked.insert(key.clone());
-                }
-                ctx.function_globals.insert(key, function_index);
-            }
             if self.is_module && body.len() == 1 {
                 if let Statement::Return(Some(_)) = &body[0] {
                     let key = ctx.qualify(name);
@@ -1827,7 +1845,7 @@ impl FunctionLowerer {
             function: function_index,
             captures: frame.captures,
         });
-        let global = self.module.context.borrow_mut().resolve_global(name);
+        let global = global_slot.unwrap_or_else(|| self.module.context.borrow_mut().resolve_global(name));
         self.emit(SsaInstruction::StoreGlobal {
             slot: global,
             value: dst,
@@ -1919,6 +1937,61 @@ impl FunctionLowerer {
                 Ok(dst)
             }
             Expression::BinaryOp { left, op, right } => {
+                if matches!(op, BinaryOperator::And | BinaryOperator::Or) {
+                    let dst = self.fresh_value();
+                    let left_val = self.lower_expression(left)?;
+                    let entry_block = self.current;
+                    let rhs_block = self.new_block(Some(entry_block));
+                    let true_block = self.new_block(None);
+                    let false_block = self.new_block(None);
+                    let merge_block = self.new_block(None);
+
+                    if *op == BinaryOperator::And {
+                        self.current_mut().terminator = SsaTerminator::Branch {
+                            condition: left_val,
+                            then_block: rhs_block,
+                            else_block: false_block,
+                        };
+                        self.block_mut(false_block).predecessors.push(entry_block);
+                    } else {
+                        self.current_mut().terminator = SsaTerminator::Branch {
+                            condition: left_val,
+                            then_block: true_block,
+                            else_block: rhs_block,
+                        };
+                        self.block_mut(true_block).predecessors.push(entry_block);
+                    }
+
+                    self.current = rhs_block;
+                    let right_val = self.lower_expression(right)?;
+                    let rhs_end = self.current;
+                    self.current_mut().terminator = SsaTerminator::Branch {
+                        condition: right_val,
+                        then_block: true_block,
+                        else_block: false_block,
+                    };
+                    self.block_mut(true_block).predecessors.push(rhs_end);
+                    self.block_mut(false_block).predecessors.push(rhs_end);
+
+                    self.current = true_block;
+                    let true_idx = self.add_constant(Value::Boolean(true));
+                    self.emit(SsaInstruction::Const { dst, idx: true_idx });
+                    self.current_mut().terminator = SsaTerminator::Jump(merge_block);
+                    self.block_mut(merge_block).predecessors.push(true_block);
+
+                    self.current = false_block;
+                    let false_idx = self.add_constant(Value::Boolean(false));
+                    self.emit(SsaInstruction::Const {
+                        dst,
+                        idx: false_idx,
+                    });
+                    self.current_mut().terminator = SsaTerminator::Jump(merge_block);
+                    self.block_mut(merge_block).predecessors.push(false_block);
+
+                    self.current = merge_block;
+                    return Ok(dst);
+                }
+
                 let left_literal = match left.as_ref() {
                     Expression::Literal(literal) => Some(literal),
                     _ => None,
@@ -2436,5 +2509,49 @@ mod tests {
             matches!(global_value(source, "total"), Value::Number(18000))
         });
         assert!(ok);
+    }
+
+    #[test]
+    fn register_tail_call_exceeds_max_call_depth() {
+        let depth = crate::vm::MAX_CALL_DEPTH + 1500;
+        let source = format!(
+            "fn countdown(n, acc) {{\n\
+             if (n <= 0) {{ return acc }}\n\
+             return countdown(n - 1, acc + 1)\n\
+             }}\n\
+             set r = countdown({}, 0)\n",
+            depth
+        );
+        assert_eq!(global_value(&source, "r"), Value::Number(depth as i64));
+    }
+
+    #[test]
+    fn register_and_or_short_circuit_and_truthiness() {
+        let source = "set calls = 0\n\
+                      fn bump() {\nset calls = calls + 1\nreturn true\n}\n\
+                      set a = false and bump()\n\
+                      set b = true or bump()\n\
+                      set c = 1 and true\n\
+                      set d = 0 or false\n\
+                      set e = 0 or 5\n\
+                      set f = 2 and 3\n";
+        assert_eq!(global_value(source, "calls"), Value::Number(0));
+        assert_eq!(global_value(source, "a"), Value::Boolean(false));
+        assert_eq!(global_value(source, "b"), Value::Boolean(true));
+        assert_eq!(global_value(source, "c"), Value::Boolean(true));
+        assert_eq!(global_value(source, "d"), Value::Boolean(false));
+        assert_eq!(global_value(source, "e"), Value::Boolean(true));
+        assert_eq!(global_value(source, "f"), Value::Boolean(true));
+    }
+
+    #[test]
+    fn register_immutable_array_oob_and_wait_errors() {
+        assert!(vm_error("set a = #[1, 2]\na[0] = 9\n").contains("immutable"));
+        assert!(vm_error("set a = [1, 2]\na[5] = 9\n").contains("out of bounds"));
+        assert!(vm_error("set a = [1, 2]\na[-1] = 9\n").contains("non-negative"));
+        assert!(vm_error("set a = #[1, 2]\npush(a, 3)\n").contains("immutable"));
+        assert!(vm_error("set a = #[1, 2]\npop(a)\n").contains("immutable"));
+        assert!(vm_error("set a = []\npop(a)\n").contains("empty"));
+        assert!(vm_error("wait(-1)\n").contains("non-negative"));
     }
 }

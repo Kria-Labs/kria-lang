@@ -233,25 +233,14 @@ extern "C" fn rt_print(ctx_ptr: *mut KriaContext, val: LlvmValue) {
     println!("{}", value);
 }
 
-extern "C" fn rt_input(ctx_ptr: *mut KriaContext, prompt: LlvmValue, _type_mask: u8) -> LlvmValue {
+extern "C" fn rt_input(ctx_ptr: *mut KriaContext, prompt: LlvmValue, type_mask: u8) -> LlvmValue {
     let ctx = unsafe { &mut *ctx_ptr };
     let prompt_val = ctx.to_value(prompt);
-    println!("{}", prompt_val);
-    let mut line = String::new();
-    if let Err(e) = std::io::stdin().read_line(&mut line) {
-        ctx.set_error(e.to_string());
-        return LlvmValue::NULL;
-    }
-    if line.is_empty() {
-        LlvmValue::NULL
-    } else {
-        let trimmed = line.trim();
-        if let Ok(num) = trimmed.parse::<i64>() {
-            LlvmValue::int(num)
-        } else if let Ok(flt) = trimmed.parse::<f64>() {
-            LlvmValue::float(flt)
-        } else {
-            ctx.from_value(Value::String(StringValue::from(trimmed)))
+    match crate::vm::read_typed_input(&prompt_val, type_mask) {
+        Ok(value) => ctx.from_value(value),
+        Err(err) => {
+            ctx.set_error(err);
+            LlvmValue::NULL
         }
     }
 }
@@ -472,19 +461,37 @@ extern "C" fn rt_index_set(
     let val = ctx.to_value(unsafe { *value_ptr });
 
     if object.tag != TAG_HEAP {
+        ctx.set_error(format!(
+            "Cannot index-assign into {:?}",
+            ctx.to_value(object)
+        ));
         return;
     }
     match (ctx.heap_objects.get(object.payload as usize), index.tag) {
         (Some(Value::Array(arr)), TAG_INT) => {
             let idx = index.payload as i64;
-            if idx >= 0 {
-                let _ = arr.set_at(idx as usize, val);
+            if idx < 0 {
+                ctx.set_error("Array index must be non-negative".to_string());
+            } else if let Err(e) = arr.set_at(idx as usize, val) {
+                ctx.set_error(e);
             }
+        }
+        (Some(Value::Array(_)), _) => {
+            ctx.set_error(format!(
+                "Array index must be a number, found {:?}",
+                ctx.to_value(index)
+            ));
         }
         (Some(Value::Object(o)), TAG_HEAP) => {
             let key = match ctx.heap_objects.get(index.payload as usize) {
                 Some(Value::String(key)) => key.to_arc_str(),
-                _ => return,
+                _ => {
+                    ctx.set_error(format!(
+                        "Object key must be a string, found {:?}",
+                        ctx.to_value(index)
+                    ));
+                    return;
+                }
             };
             let mut fields = o.fields.borrow_mut();
             let is_new = !fields.contains_key(key.as_ref());
@@ -493,7 +500,18 @@ extern "C" fn rt_index_set(
                 o.shape_version.set(o.shape_version.get().wrapping_add(1));
             }
         }
-        _ => {}
+        (Some(Value::Object(_)), _) => {
+            ctx.set_error(format!(
+                "Object key must be a string, found {:?}",
+                ctx.to_value(index)
+            ));
+        }
+        _ => {
+            ctx.set_error(format!(
+                "Cannot index-assign into {:?}",
+                ctx.to_value(object)
+            ));
+        }
     }
 }
 
@@ -558,6 +576,8 @@ extern "C" fn rt_prop_set(
         if is_new {
             o.shape_version.set(o.shape_version.get().wrapping_add(1));
         }
+    } else {
+        ctx.set_error(format!("Cannot set property '{}' on non-object", member));
     }
 }
 
@@ -583,18 +603,30 @@ extern "C" fn rt_array_push(
     let obj = ctx.to_value(object);
     let val = ctx.to_value(unsafe { *value_ptr });
     if let Value::Array(a) = &obj {
-        let _ = a.push(val);
+        if let Err(e) = a.push(val) {
+            ctx.set_error(e);
+        }
+    } else {
+        ctx.set_error(format!("push() expects an array, found {:?}", obj));
     }
 }
 
 extern "C" fn rt_array_pop(ctx_ptr: *mut KriaContext, object: LlvmValue) -> LlvmValue {
     let ctx = unsafe { &mut *ctx_ptr };
     let obj = ctx.to_value(object);
-    let res = match &obj {
-        Value::Array(a) => a.pop().unwrap_or(Value::Null),
-        _ => Value::Null,
-    };
-    ctx.from_value(res)
+    match &obj {
+        Value::Array(a) => match a.pop() {
+            Ok(v) => ctx.from_value(v),
+            Err(e) => {
+                ctx.set_error(e);
+                LlvmValue::NULL
+            }
+        },
+        other => {
+            ctx.set_error(format!("pop() expects an array, found {:?}", other));
+            LlvmValue::NULL
+        }
+    }
 }
 
 extern "C" fn rt_object_keys(ctx_ptr: *mut KriaContext, object: LlvmValue) -> LlvmValue {
@@ -692,8 +724,9 @@ extern "C" fn rt_type(ctx_ptr: *mut KriaContext, value: LlvmValue) -> LlvmValue 
 extern "C" fn rt_wait(ctx_ptr: *mut KriaContext, value: LlvmValue) -> LlvmValue {
     let ctx = unsafe { &mut *ctx_ptr };
     let v = ctx.to_value(value);
-    if let Value::Number(ms) = v {
-        std::thread::sleep(std::time::Duration::from_millis(ms.max(0) as u64));
+    match crate::vm::wait_duration(&v) {
+        Ok(duration) => std::thread::sleep(duration),
+        Err(e) => ctx.set_error(e),
     }
     LlvmValue::NULL
 }
