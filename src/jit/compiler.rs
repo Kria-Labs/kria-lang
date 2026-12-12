@@ -128,13 +128,13 @@ impl<'a> LlvmCompiler<'a> {
     %Value (%Context*, %Value)*,
     void (%Context*, %Value, %Value*)*,
     %Value (%Context*, %Value)*,
-    %Value (%Context*, %Value)*,
+    %Value (%Context*, i16, i16, %Value*, i32)*,
     void (%Context*, %Value, i8*, i32)*,
     void (%Context*, %Value, %Value)*,
     %Value (%Context*, %Value)*,
+    %Value (%Context*, i16, i16, %Value*, i32)*,
     %Value (%Context*, %Value)*,
-    %Value (%Context*, %Value)*,
-    %Value (%Context*, %Value)*,
+    %Value (%Context*, i16, i16, %Value*, i32)*,
     %Value (%Context*, %Value)*,
     void (%Context*, i32, i8*, i32)*,
     %Value (%Context*, i32, %Value*, i8*, i32, i64)*,
@@ -297,7 +297,7 @@ ret_true:
         for block in &func.blocks {
             for inst in &block.instructions {
                 match inst {
-                    SsaInstruction::Call { args, .. } => {
+                    SsaInstruction::Call { args, .. } | SsaInstruction::KslCall { args, .. } => {
                         max_call_args = max_call_args.max(args.len());
                     }
                     SsaInstruction::MakeClosure { captures, .. } => {
@@ -789,8 +789,21 @@ ret_true:
                             ));
                         }
                         BinaryOperator::And | BinaryOperator::Or => {
+                            let bool_op = if matches!(op, BinaryOperator::And) { "and" } else { "or" };
                             s.push_str(&format!(
-                                "  %bi_val_{tmp} = insertvalue %Value {{ i64 3, i64 0 }}, i64 0, 1\n"
+                                "  %bi_lt_{tmp} = call i1 @kria_is_truthy(%Value %bi_l_{tmp})\n"
+                            ));
+                            s.push_str(&format!(
+                                "  %bi_rt_{tmp} = call i1 @kria_is_truthy(%Value %bi_r_{tmp})\n"
+                            ));
+                            s.push_str(&format!(
+                                "  %bi_bool_{tmp} = {bool_op} i1 %bi_lt_{tmp}, %bi_rt_{tmp}\n"
+                            ));
+                            s.push_str(&format!(
+                                "  %bi_ext_{tmp} = zext i1 %bi_bool_{tmp} to i64\n"
+                            ));
+                            s.push_str(&format!(
+                                "  %bi_val_{tmp} = insertvalue %Value {{ i64 3, i64 0 }}, i64 %bi_ext_{tmp}, 1\n"
                             ));
                         }
                     }
@@ -1769,23 +1782,45 @@ ret_true:
                         dst.0
                     ));
                 }
-                SsaInstruction::Wait { dst, value } => {
+                SsaInstruction::KslCall {
+                    dst,
+                    module,
+                    op,
+                    args,
+                } => {
                     let tmp = self.fresh_id();
+                    for (ai, arg) in args.iter().enumerate() {
+                        s.push_str(&format!(
+                            "  %ksl_a_{}_{} = load %Value, %Value* %reg_{}\n",
+                            tmp, ai, arg.0
+                        ));
+                        s.push_str(&format!(
+                            "  %ksl_sl_{}_{} = getelementptr [{} x %Value], [{} x %Value]* %call_args_buf, i32 0, i32 {}\n",
+                            tmp, ai, bufs.max_call_args, bufs.max_call_args, ai
+                        ));
+                        s.push_str(&format!(
+                            "  store %Value %ksl_a_{}_{}, %Value* %ksl_sl_{}_{}\n",
+                            tmp, ai, tmp, ai
+                        ));
+                    }
                     s.push_str(&format!(
-                        "  %w_v_{tmp} = load %Value, %Value* %reg_{}\n",
-                        value.0
+                        "  %ksl_args_ptr_{tmp} = getelementptr [{} x %Value], [{} x %Value]* %call_args_buf, i32 0, i32 0\n",
+                        bufs.max_call_args, bufs.max_call_args
                     ));
                     s.push_str(&format!(
-                        "  %w_fn_ptr_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 20\n"
+                        "  %ksl_fn_ptr_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 20\n"
                     ));
                     s.push_str(&format!(
-                        "  %w_fn_{tmp} = load %Value (%Context*, %Value)*, %Value (%Context*, %Value)** %w_fn_ptr_{tmp}\n"
+                        "  %ksl_fn_{tmp} = load %Value (%Context*, i16, i16, %Value*, i32)*, %Value (%Context*, i16, i16, %Value*, i32)** %ksl_fn_ptr_{tmp}\n"
                     ));
                     s.push_str(&format!(
-                        "  %w_res_{tmp} = call %Value %w_fn_{tmp}(%Context* %ctx, %Value %w_v_{tmp})\n"
+                        "  %ksl_res_{tmp} = call %Value %ksl_fn_{tmp}(%Context* %ctx, i16 {}, i16 {}, %Value* %ksl_args_ptr_{tmp}, i32 {})\n",
+                        module,
+                        op,
+                        args.len()
                     ));
                     s.push_str(&format!(
-                        "  store %Value %w_res_{tmp}, %Value* %reg_{}\n",
+                        "  store %Value %ksl_res_{tmp}, %Value* %reg_{}\n",
                         dst.0
                     ));
                 }

@@ -8,6 +8,7 @@ mod compiler;
 #[cfg(test)]
 mod ir;
 pub mod jit;
+pub mod ksl;
 pub mod lexer;
 pub mod modules;
 #[cfg(test)]

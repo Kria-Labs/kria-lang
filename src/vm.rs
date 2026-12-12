@@ -726,25 +726,6 @@ pub(crate) fn read_typed_input(prompt: &Value, type_mask: u8) -> Result<Value, S
     }
 }
 
-pub(crate) fn wait_duration(value: &Value) -> Result<std::time::Duration, String> {
-    match value {
-        Value::Number(n) => {
-            if *n < 0 {
-                return Err("wait() requires a non-negative number of milliseconds".to_string());
-            }
-            Ok(std::time::Duration::from_millis(*n as u64))
-        }
-        Value::Float(n) if n.is_finite() && *n >= 0.0 => {
-            std::time::Duration::try_from_secs_f64(*n / 1000.0)
-                .map_err(|_| "wait() duration is too large".to_string())
-        }
-        Value::Float(_) => {
-            Err("wait() requires a finite, non-negative number of milliseconds".to_string())
-        }
-        _ => Err("wait() requires a number (milliseconds)".to_string()),
-    }
-}
-
 #[cfg(test)]
 fn expect_array(val: Value) -> Result<Rc<ArrayData>, String> {
     match val {
@@ -1526,10 +1507,18 @@ impl RegisterVM {
                         self.frames[frame_base + dst.0 as usize] =
                             Value::String(StringValue::from(type_name));
                     }
-                    SsaInstruction::Wait { dst, value } => {
-                        let duration = wait_duration(&self.frames[frame_base + value.0 as usize])?;
-                        std::thread::sleep(duration);
-                        self.frames[frame_base + dst.0 as usize] = Value::Null;
+                    SsaInstruction::KslCall {
+                        dst,
+                        module,
+                        op,
+                        args: arg_values,
+                    } => {
+                        let mut ksl_args = Vec::with_capacity(arg_values.len());
+                        for value in arg_values {
+                            ksl_args.push(self.frames[frame_base + value.0 as usize].clone());
+                        }
+                        let result = crate::ksl::execute_call(*module, *op, &ksl_args)?;
+                        self.frames[frame_base + dst.0 as usize] = result;
                     }
                     SsaInstruction::AddGlobal { slot, delta } => {
                         add_delta(self.global_mut(*slot as usize), *delta)?;
@@ -2827,22 +2816,6 @@ mod tests {
             Some(Value::String(StringValue::from("34000")))
         );
         assert_eq!(parse_input_value("1e999", false, false, true), None);
-    }
-
-    #[test]
-    fn wait_duration_supports_floats_and_rejects_invalid() {
-        assert_eq!(
-            wait_duration(&Value::Number(10)).unwrap(),
-            std::time::Duration::from_millis(10)
-        );
-        assert_eq!(
-            wait_duration(&Value::Float(1.5)).unwrap(),
-            std::time::Duration::from_secs_f64(0.0015)
-        );
-        assert!(wait_duration(&Value::Number(-1)).is_err());
-        assert!(wait_duration(&Value::Float(-0.5)).is_err());
-        assert!(wait_duration(&Value::Float(f64::NAN)).is_err());
-        assert!(wait_duration(&Value::String(StringValue::from("10"))).is_err());
     }
 
     #[test]

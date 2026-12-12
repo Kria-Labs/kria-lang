@@ -358,7 +358,9 @@ fn test_jit_immutable_array_oob_and_wait_errors_match_vm() {
         ("set a = #[1, 2]\npush(a, 3)\n", "immutable"),
         ("set a = #[1, 2]\npop(a)\n", "immutable"),
         ("set a = []\npop(a)\n", "empty"),
-        ("wait(-1)\n", "non-negative"),
+        ("import time from \"ksl/time\"\ntime.wait(-1)\n", "non-negative"),
+        ("import time from \"ksl/time\"\ntime.sleep(-1)\n", "non-negative"),
+        ("wait(0)\n", "non-function"),
     ] {
         let (res, _) = run_jit_globals(src);
         let err = res.expect_err(src);
@@ -370,8 +372,25 @@ fn test_jit_immutable_array_oob_and_wait_errors_match_vm() {
         );
     }
 
-    let (ok_wait, _) = run_jit_globals("wait(0.5)\n");
+    let (ok_wait, _) = run_jit_globals("import time from \"ksl/time\"\ntime.wait(0.5)\ntime.sleep(0.001)\n");
     assert_eq!(ok_wait, Ok(()));
+}
+
+#[test]
+fn test_jit_ksl_time_parity() {
+    let source = "import t from \"ksl/time\"\n\
+                  t.monotonic(start)\n\
+                  t.wait(5)\n\
+                  set dt = t.elapsed(start)\n\
+                  set ts = t.now\n\
+                  set d = t.date\n\
+                  set full = t.datetime\n";
+    let (result, global) = run_jit_globals(source);
+    assert_eq!(result, Ok(()));
+    assert!(matches!(global("dt"), crate::vm::Value::Float(v) if v >= 0.0));
+    assert!(matches!(global("ts"), crate::vm::Value::Number(n) if n > 1_700_000_000));
+    assert!(matches!(global("d"), crate::vm::Value::String(ref s) if s.len() == 10));
+    assert!(matches!(global("full"), crate::vm::Value::String(ref s) if s.len() == 19));
 }
 
 #[test]

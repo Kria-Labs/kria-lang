@@ -1,3 +1,5 @@
+import time from "ksl/time"
+
 print("=== type() ===")
 
 print(type(42))
@@ -14,17 +16,23 @@ for item in values {
     print(type(item))
 }
 
-print("=== wait() ===")
+print("=== ksl/time ===")
 
+print(time.date)
+print(time.datetime)
+print(time.now)
+
+time.monotonic(start)
 print("Starting 500ms pause...")
-wait(500)
-print("Done (about half a second later)")
+time.wait(500)
+print("Elapsed ms:")
+print(time.elapsed(start))
 
 print("Three short ticks:")
 set i = 0
 while (i < 3) {
     print(i)
-    wait(200)
+    time.wait(200)
     set i = i + 1
 }
 

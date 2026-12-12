@@ -69,6 +69,10 @@ pub fn load_module_graph(entry: &Path) -> Result<ModuleGraph, String> {
                 path: import_path, ..
             } = stmt
             {
+                if crate::ksl::is_ksl_path(import_path) {
+                    crate::ksl::from_import_path(import_path)?;
+                    continue;
+                }
                 let resolved = resolve_import_path(&path, import_path)?;
                 visit(&resolved, loaded, order, visiting)?;
             }

@@ -163,9 +163,11 @@ pub enum SsaInstruction {
         dst: ValueId,
         value: ValueId,
     },
-    Wait {
+    KslCall {
         dst: ValueId,
-        value: ValueId,
+        module: u16,
+        op: u16,
+        args: Vec<ValueId>,
     },
     AddGlobal {
         slot: u32,
@@ -277,6 +279,7 @@ pub struct ModuleContext {
     pub globals: HashMap<String, u32>,
     pub module_functions: Vec<SsaFunction>,
     pub imports: HashMap<String, HashMap<String, u32>>,
+    pub ksl_imports: HashMap<String, crate::ksl::KslModule>,
     pub next_function: u32,
     pub function_globals: HashMap<String, u32>,
     pub inline_functions: HashMap<String, (Vec<String>, Vec<Statement>)>,
@@ -314,6 +317,7 @@ impl ModuleContext {
 pub struct ModuleUnit {
     pub name: String,
     pub imports: Vec<(String, usize)>,
+    pub ksl_imports: Vec<(String, crate::ksl::KslModule)>,
     pub statements: Vec<Statement>,
 }
 
@@ -529,6 +533,11 @@ impl ModuleLowerer {
             })?;
             self.bind_import(alias, exports.clone());
         }
+        for (alias, ksl_mod) in &unit.ksl_imports {
+            let mut ctx = self.context.borrow_mut();
+            let key = ctx.qualify(alias);
+            ctx.ksl_imports.insert(key, *ksl_mod);
+        }
         let mut exports = HashMap::new();
         for statement in &unit.statements {
             if let Statement::FunctionDef {
@@ -558,6 +567,16 @@ impl ModuleLowerer {
         });
         let mut function = FunctionLowerer::new_module(self.clone());
         let lowered = if units.is_empty() {
+            for stmt in single {
+                if let Statement::Import { alias, path } = stmt {
+                    if crate::ksl::is_ksl_path(path) {
+                        let ksl_mod = crate::ksl::from_import_path(path)?;
+                        let mut ctx = self.context.borrow_mut();
+                        let key = ctx.qualify(alias);
+                        ctx.ksl_imports.insert(key, ksl_mod);
+                    }
+                }
+            }
             self.register_function_bindings(single);
             function.lower_statements(single)
         } else {
@@ -668,7 +687,7 @@ impl FunctionLowerer {
             | SsaInstruction::IsObject { dst, .. }
             | SsaInstruction::MemberLength { dst, .. }
             | SsaInstruction::Type { dst, .. }
-            | SsaInstruction::Wait { dst, .. } => dst,
+            | SsaInstruction::KslCall { dst, .. } => dst,
             _ => ValueId(u32::MAX),
         };
         self.current_mut().instructions.push(instruction);
@@ -679,6 +698,50 @@ impl FunctionLowerer {
         let value = ValueId(self.next_value);
         self.next_value += 1;
         value
+    }
+
+    fn lookup_ksl_module(&self, name: &str) -> Option<crate::ksl::KslModule> {
+        let stack = self.module.scope_stack.borrow();
+        for frame in stack.iter().rev() {
+            if frame.is_module {
+                break;
+            }
+            if frame.locals.contains_key(name)
+                || frame.upvalue_names.iter().any(|up| up == name)
+            {
+                return None;
+            }
+        }
+        drop(stack);
+        let ctx = self.module.context.borrow();
+        let key = ctx.qualify(name);
+        ctx.ksl_imports.get(&key).copied()
+    }
+
+    fn store_named_variable(&mut self, name: &str, value: ValueId) {
+        let var = if !self.is_module {
+            let exists = {
+                let stack = self.module.scope_stack.borrow();
+                let current = stack.len() - 1;
+                stack[current].locals.contains_key(name)
+            };
+            if !exists {
+                let mut stack = self.module.scope_stack.borrow_mut();
+                let current = stack.len() - 1;
+                let slot = stack[current].allocate_local();
+                stack[current].locals.insert(name.to_string(), slot);
+                Variable::Local(slot)
+            } else {
+                self.resolve_variable(name)
+            }
+        } else {
+            self.resolve_variable(name)
+        };
+        match var {
+            Variable::Global(slot) => self.emit(SsaInstruction::StoreGlobal { slot, value }),
+            Variable::Local(slot) => self.emit(SsaInstruction::StoreLocal { slot, value }),
+            Variable::Upvalue(slot) => self.emit(SsaInstruction::StoreUpvalue { slot, value }),
+        };
     }
 
     fn resolve_variable(&mut self, name: &str) -> Variable {
@@ -917,7 +980,20 @@ impl FunctionLowerer {
             } => {
                 self.lower_function(name, params, body, *exported)?;
             }
-            Statement::Import { alias, .. } => {
+            Statement::Import { alias, path } => {
+                if !self.is_module {
+                    return Err(
+                        "import statements are only allowed at the top level of a file"
+                            .to_string(),
+                    );
+                }
+                if crate::ksl::is_ksl_path(path) {
+                    let ksl_mod = crate::ksl::from_import_path(path)?;
+                    let mut ctx = self.module.context.borrow_mut();
+                    let key = ctx.qualify(alias);
+                    ctx.ksl_imports.insert(key, ksl_mod);
+                    return Ok(());
+                }
                 let exports = {
                     let ctx = self.module.context.borrow();
                     ctx.imports.get(&ctx.qualify(alias)).cloned()
@@ -2026,7 +2102,7 @@ impl FunctionLowerer {
             }
             Expression::FunctionCall { name, args } => {
                 match name.as_str() {
-                    "push" | "pop" | "rmv" | "type" | "wait" => {
+                    "push" | "pop" | "rmv" | "type" => {
                         if name == "push" && args.len() == 2 {
                             let object = self.lower_expression(&args[0])?;
                             let value = self.lower_expression(&args[1])?;
@@ -2066,12 +2142,6 @@ impl FunctionLowerer {
                             let value = self.lower_expression(&args[0])?;
                             let dst = self.fresh_value();
                             self.emit(SsaInstruction::Type { dst, value });
-                            return Ok(dst);
-                        }
-                        if name == "wait" && args.len() == 1 {
-                            let value = self.lower_expression(&args[0])?;
-                            let dst = self.fresh_value();
-                            self.emit(SsaInstruction::Wait { dst, value });
                             return Ok(dst);
                         }
                     }
@@ -2119,6 +2189,73 @@ impl FunctionLowerer {
                 Ok(dst)
             }
             Expression::Call { callee, args } => {
+                if let Expression::MemberAccess { object, member } = callee.as_ref() {
+                    if let Expression::Identifier(alias) = object.as_ref() {
+                        if let Some(ksl_mod) = self.lookup_ksl_module(alias) {
+                            let kind = crate::ksl::resolve_member(ksl_mod, member)?;
+                            let dst = self.fresh_value();
+                            match kind {
+                                crate::ksl::KslMemberKind::Property { op } => {
+                                    if !args.is_empty() {
+                                        return Err(format!(
+                                            "{}.{}() expects 0 arguments",
+                                            alias, member
+                                        ));
+                                    }
+                                    self.emit(SsaInstruction::KslCall {
+                                        dst,
+                                        module: ksl_mod as u16,
+                                        op,
+                                        args: Vec::new(),
+                                    });
+                                    return Ok(dst);
+                                }
+                                crate::ksl::KslMemberKind::Function {
+                                    op,
+                                    arity,
+                                    binds_ident_arg,
+                                } => {
+                                    if args.len() != arity {
+                                        return Err(format!(
+                                            "{}.{}() expects {} argument(s), found {}",
+                                            alias,
+                                            member,
+                                            arity,
+                                            args.len()
+                                        ));
+                                    }
+                                    if binds_ident_arg {
+                                        let Expression::Identifier(var_name) = &args[0] else {
+                                            return Err(format!(
+                                                "{}.{}() expects a variable identifier",
+                                                alias, member
+                                            ));
+                                        };
+                                        self.emit(SsaInstruction::KslCall {
+                                            dst,
+                                            module: ksl_mod as u16,
+                                            op,
+                                            args: Vec::new(),
+                                        });
+                                        self.store_named_variable(var_name, dst);
+                                        return Ok(dst);
+                                    }
+                                    let mut lowered_args = Vec::with_capacity(args.len());
+                                    for arg in args {
+                                        lowered_args.push(self.lower_expression(arg)?);
+                                    }
+                                    self.emit(SsaInstruction::KslCall {
+                                        dst,
+                                        module: ksl_mod as u16,
+                                        op,
+                                        args: lowered_args,
+                                    });
+                                    return Ok(dst);
+                                }
+                            }
+                        }
+                    }
+                }
                 let callee = self.lower_expression(callee)?;
                 let mut values = Vec::new();
                 for arg in args {
@@ -2158,6 +2295,29 @@ impl FunctionLowerer {
                 Ok(dst)
             }
             Expression::MemberAccess { object, member } => {
+                if let Expression::Identifier(alias) = object.as_ref() {
+                    if let Some(ksl_mod) = self.lookup_ksl_module(alias) {
+                        let kind = crate::ksl::resolve_member(ksl_mod, member)?;
+                        match kind {
+                            crate::ksl::KslMemberKind::Property { op } => {
+                                let dst = self.fresh_value();
+                                self.emit(SsaInstruction::KslCall {
+                                    dst,
+                                    module: ksl_mod as u16,
+                                    op,
+                                    args: Vec::new(),
+                                });
+                                return Ok(dst);
+                            }
+                            crate::ksl::KslMemberKind::Function { .. } => {
+                                return Err(format!(
+                                    "{}.{} is a function and must be called with ()",
+                                    alias, member
+                                ));
+                            }
+                        }
+                    }
+                }
                 let object = self.lower_expression(object)?;
                 let dst = self.fresh_value();
                 if member == "length" {
@@ -2552,6 +2712,30 @@ mod tests {
         assert!(vm_error("set a = #[1, 2]\npush(a, 3)\n").contains("immutable"));
         assert!(vm_error("set a = #[1, 2]\npop(a)\n").contains("immutable"));
         assert!(vm_error("set a = []\npop(a)\n").contains("empty"));
-        assert!(vm_error("wait(-1)\n").contains("non-negative"));
+        assert!(vm_error("import time from \"ksl/time\"\ntime.wait(-1)\n").contains("non-negative"));
+        assert!(vm_error("import time from \"ksl/time\"\ntime.sleep(-1)\n").contains("non-negative"));
+        assert!(vm_error("wait(0)\n").contains("non-function"));
+    }
+
+    #[test]
+    fn ksl_time_module_functions_and_properties() {
+        let source = "import time from \"ksl/time\"\n\
+                      time.monotonic(start)\n\
+                      time.wait(5)\n\
+                      time.sleep(0.005)\n\
+                      set dt = time.elapsed(start)\n\
+                      set ts = time.now\n\
+                      set d = time.date\n\
+                      set full = time.datetime\n";
+        let statements = Parser::new(Lexer::new(source).tokenize()).parse().unwrap();
+        let mut lowerer = ModuleLowerer::new();
+        let module = lowerer.lower_module(&statements).unwrap();
+        let mut vm = RegisterVM::new();
+        vm.execute(&module).unwrap();
+
+        assert!(matches!(vm.global(module.globals["dt"] as usize), Value::Float(v) if v >= 0.0));
+        assert!(matches!(vm.global(module.globals["ts"] as usize), Value::Number(n) if n > 1_700_000_000));
+        assert!(matches!(vm.global(module.globals["d"] as usize), Value::String(ref s) if s.len() == 10));
+        assert!(matches!(vm.global(module.globals["full"] as usize), Value::String(ref s) if s.len() == 19));
     }
 }

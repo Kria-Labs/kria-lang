@@ -18,7 +18,12 @@ pub fn compile_register_entry_file(
     let mut units = Vec::with_capacity(graph.modules.len());
     for (index, module) in graph.modules.iter().enumerate() {
         let mut imports = Vec::new();
+        let mut ksl_imports = Vec::new();
         for (alias, import_path) in collect_imports(&module.statements) {
+            if crate::ksl::is_ksl_path(&import_path) {
+                ksl_imports.push((alias, crate::ksl::from_import_path(&import_path)?));
+                continue;
+            }
             let dep_path = resolve_import_path(&module.path, &import_path)?;
             let dep = *index_by_path.get(&dep_path).ok_or_else(|| {
                 format!(
@@ -44,6 +49,7 @@ pub fn compile_register_entry_file(
         units.push(ModuleUnit {
             name,
             imports,
+            ksl_imports,
             statements: module.statements.clone(),
         });
     }
@@ -239,5 +245,37 @@ mod tests {
         let values = run_globals(&dir, &["x", "y"]);
         assert!(matches!(values[0], Value::Number(1)));
         assert!(matches!(values[1], Value::Number(2)));
+    }
+
+    #[test]
+    fn ksl_time_import_is_scoped_to_importing_file() {
+        let dir = write_project(&[
+            (
+                "helper.krx",
+                "import time from \"ksl/time\"\nexport fn current_ts() { return time.now }\n",
+            ),
+            (
+                "main.krx",
+                "import helper from \"./helper.krx\"\nset ts = helper.current_ts()\n",
+            ),
+        ]);
+        let values = run_globals(&dir, &["ts"]);
+        assert!(matches!(values[0], Value::Number(n) if n > 1_700_000_000));
+
+        // Importing ksl/time in helper.krx must NOT expose `time` in main.krx.
+        let dir2 = write_project(&[
+            (
+                "helper.krx",
+                "import time from \"ksl/time\"\nexport fn ping() { return 1 }\n",
+            ),
+            (
+                "main.krx",
+                "import helper from \"./helper.krx\"\ntime.wait(1)\n",
+            ),
+        ]);
+        let module = compile_register_entry_file(&dir2.join("main.krx")).unwrap();
+        let err = RegisterVM::new().execute(&module).unwrap_err();
+        let _ = std::fs::remove_dir_all(dir2);
+        assert!(err.contains("non-function"));
     }
 }

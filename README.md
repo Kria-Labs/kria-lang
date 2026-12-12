@@ -102,7 +102,7 @@ Notes:
 
 ### Core
 
-- Dynamic typing · `set` bindings · `print()` · `type()` · `wait(ms)` · `//` and `/* */` comments · `"..."` / `"""..."""` strings · newline-terminated statements
+- Dynamic typing · `set` bindings · `print()` · `type()` · `//` and `/* */` comments · `"..."` / `"""..."""` strings · newline-terminated statements
 - Operators: arithmetic, comparisons, `and` / `or` / `not`
 - Control flow: `if` / `elseif` / `else`, `while`, `break`, `continue`
 - Functions: `fn name(...)`, lambdas `fn(...) { }`, `return`, closures with captured variables
@@ -133,8 +133,8 @@ print(math.add(2, 3))
 - Each file has its own namespace: top-level variables and non-exported
   functions are private to the file, so names never clash between modules
 - A module imported from several files is loaded and run once
-- Relative paths only (`./`, `../`); circular imports are rejected
-- Package manager (KPM) is planned later
+- Relative paths (`./`, `../`) for user modules, or `ksl/...` for the built-in **Kria Standard Library (KSL)** (e.g. `import time from "ksl/time"`); circular imports are rejected
+- **Kria Standard Library (KSL)** is bundled directly in Kria's source/runtime — no external package manager required
 
 ---
 
@@ -151,7 +151,7 @@ Runnable samples live under [`examples/`](examples/):
 | `11_arrays.krx` | Arrays |
 | `12_objects.krx` | Objects |
 | `13_imports/main.krx` | Multi-file imports |
-| `14_type_wait.krx` | `type()`, `wait()` |
+| `14_type_wait.krx` | `type()`, `ksl/time` (`time.wait()`, `time.now`, `time.date`, `time.datetime`, `time.monotonic()`, `time.elapsed()`) |
 | `15_comments_strings.krx` | Block comments, multiline strings |
 
 ---

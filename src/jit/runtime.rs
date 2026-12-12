@@ -47,7 +47,7 @@ pub struct KriaRuntime {
     pub is_object_fn: extern "C" fn(*mut KriaContext, LlvmValue) -> LlvmValue,
     pub member_len_fn: extern "C" fn(*mut KriaContext, LlvmValue) -> LlvmValue,
     pub type_fn: extern "C" fn(*mut KriaContext, LlvmValue) -> LlvmValue,
-    pub wait_fn: extern "C" fn(*mut KriaContext, LlvmValue) -> LlvmValue,
+    pub ksl_call_fn: extern "C" fn(*mut KriaContext, u16, u16, *const LlvmValue, u32) -> LlvmValue,
     pub append_str_global_fn: extern "C" fn(*mut KriaContext, u32, *const u8, u32),
     pub make_closure_fn:
         extern "C" fn(*mut KriaContext, u32, *const LlvmValue, *const u8, u32, u64) -> LlvmValue,
@@ -217,7 +217,7 @@ pub static RUNTIME_TABLE: KriaRuntime = KriaRuntime {
     is_object_fn: rt_is_object,
     member_len_fn: rt_member_len,
     type_fn: rt_type,
-    wait_fn: rt_wait,
+    ksl_call_fn: rt_ksl_call,
     append_str_global_fn: rt_append_str_global,
     make_closure_fn: rt_make_closure,
     call_closure_fn: rt_call_closure,
@@ -721,14 +721,26 @@ extern "C" fn rt_type(ctx_ptr: *mut KriaContext, value: LlvmValue) -> LlvmValue 
     ctx.from_value(Value::String(StringValue::from(name)))
 }
 
-extern "C" fn rt_wait(ctx_ptr: *mut KriaContext, value: LlvmValue) -> LlvmValue {
+extern "C" fn rt_ksl_call(
+    ctx_ptr: *mut KriaContext,
+    module_id: u16,
+    op_id: u16,
+    args_ptr: *const LlvmValue,
+    num_args: u32,
+) -> LlvmValue {
     let ctx = unsafe { &mut *ctx_ptr };
-    let v = ctx.to_value(value);
-    match crate::vm::wait_duration(&v) {
-        Ok(duration) => std::thread::sleep(duration),
-        Err(e) => ctx.set_error(e),
+    let mut args = Vec::with_capacity(num_args as usize);
+    for i in 0..num_args {
+        let raw = unsafe { *args_ptr.add(i as usize) };
+        args.push(ctx.to_value(raw));
     }
-    LlvmValue::NULL
+    match crate::ksl::execute_call(module_id, op_id, &args) {
+        Ok(value) => ctx.from_value(value),
+        Err(err) => {
+            ctx.set_error(err);
+            LlvmValue::NULL
+        }
+    }
 }
 
 extern "C" fn rt_append_str_global(
