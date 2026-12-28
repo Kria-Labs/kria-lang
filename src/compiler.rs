@@ -282,9 +282,11 @@ impl Compiler {
                 self.compile_expression(value)?;
                 self.emit_store_var(resolved)?;
             }
-            Statement::Print(expr) => {
-                self.compile_expression(expr)?;
-                self.emit_opcode(OP_PRINT);
+            Statement::Print(exprs) => {
+                if let Some(expr) = exprs.first() {
+                    self.compile_expression(expr)?;
+                    self.emit_opcode(OP_PRINT);
+                }
             }
             Statement::If {
                 branches,
@@ -963,6 +965,12 @@ impl Compiler {
                             BinaryOperator::Subtract => OP_SUBTRACT,
                             BinaryOperator::Multiply => OP_MULTIPLY,
                             BinaryOperator::Divide => OP_DIVIDE,
+                            BinaryOperator::Modulo => {
+                                return Err(
+                                    "Modulo (%) is not supported by the legacy stack compiler"
+                                        .to_string(),
+                                );
+                            }
                             BinaryOperator::Equals => OP_EQUALS,
                             BinaryOperator::NotEquals => OP_NOT_EQUALS,
                             BinaryOperator::GreaterThan => OP_GREATER,
@@ -1405,7 +1413,7 @@ mod tests {
     #[test]
     fn floating_point_arithmetic_comparison_and_type_are_supported() {
         run_source(
-            "set base = 1.25\nset sum = base + 2\nset difference = 5 - 2.5\nset product = 1.5 * 2\nset quotient = 3.0 / 2\nset reverse_quotient = 5 / 2.0\nset negative = 0.0 - .5\nset values = [.5, 1.25]\nset record = { amount: 1.25 }\nif (sum != 3.25) {\n  print(1 / 0)\n}\nif (difference != 2.5) {\n  print(1 / 0)\n}\nif (product != 3.0) {\n  print(1 / 0)\n}\nif (quotient != 1.5) {\n  print(1 / 0)\n}\nif (reverse_quotient != 2.5) {\n  print(1 / 0)\n}\nif (negative != -0.5) {\n  print(1 / 0)\n}\nif (values[0] != 0.5) {\n  print(1 / 0)\n}\nif (record.amount != 1.25) {\n  print(1 / 0)\n}\nset integer = 3\nif (integer > 2.5) {\n  set greater = true\n} else {\n  print(1 / 0)\n}\nif (integer >= 3.0) {\n  set greater_equal = true\n} else {\n  print(1 / 0)\n}\nif (2.5 < integer) {\n  set less = true\n} else {\n  print(1 / 0)\n}\nif (3.0 <= integer) {\n  set less_equal = true\n} else {\n  print(1 / 0)\n}\nif (type(1.0) != \"number\") {\n  print(1 / 0)\n}\nif (5 / 2 != 2) {\n  print(1 / 0)\n}",
+            "set base = 1.25\nset sum = base + 2\nset difference = 5 - 2.5\nset product = 1.5 * 2\nset quotient = 3.0 / 2\nset reverse_quotient = 5 / 2.0\nset negative = 0.0 - .5\nset values = [.5, 1.25]\nset record = { amount: 1.25 }\nif (sum != 3.25) {\n  print(1 / 0)\n}\nif (difference != 2.5) {\n  print(1 / 0)\n}\nif (product != 3.0) {\n  print(1 / 0)\n}\nif (quotient != 1.5) {\n  print(1 / 0)\n}\nif (reverse_quotient != 2.5) {\n  print(1 / 0)\n}\nif (negative != -0.5) {\n  print(1 / 0)\n}\nif (values[0] != 0.5) {\n  print(1 / 0)\n}\nif (record.amount != 1.25) {\n  print(1 / 0)\n}\nset integer = 3\nif (integer > 2.5) {\n  set greater = true\n} else {\n  print(1 / 0)\n}\nif (integer >= 3.0) {\n  set greater_equal = true\n} else {\n  print(1 / 0)\n}\nif (2.5 < integer) {\n  set less = true\n} else {\n  print(1 / 0)\n}\nif (3.0 <= integer) {\n  set less_equal = true\n} else {\n  print(1 / 0)\n}\nif (type(1.0) != \"float\") {\n  print(1 / 0)\n}\nif (5 / 2 != 2) {\n  print(1 / 0)\n}",
         )
         .expect("float arithmetic and comparisons");
     }

@@ -104,8 +104,8 @@ Notes:
 
 ### Core
 
-- Dynamic typing · `set` bindings · `print()` · `type()` · `//` and `/* */` comments · `"..."` / `"""..."""` strings · newline-terminated statements
-- Operators: arithmetic, comparisons, `and` / `or` / `not`
+- Dynamic typing · `set` bindings · multi-arg `print(a, b, ...)` · `type()` (`"integer"` / `"float"` / ...) · `str()` / `int()` / `float()` · `//` and `/* */` comments · `"..."` / `"""..."""` strings · UTF-8 `.length` & `str[i]` indexing · newline-terminated statements
+- Operators: arithmetic (including `%` remainder), comparisons, `and` / `or` / `not`, automatic string coercion with `+` for primitives
 - Control flow: `if` / `elseif` / `else`, `while`, `break`, `continue`
 - Functions: `fn name(...)`, lambdas `fn(...) { }`, `return`, closures with captured variables
 
@@ -157,6 +157,7 @@ Runnable samples live under [`examples/`](examples/):
 | `13_imports/main.krx` | Multi-file imports |
 | `14_type_wait.krx` | `type()`, `ksl/time` (`time.wait()`, `time.now`, `time.date`, `time.datetime`, `time.monotonic()`, `time.elapsed()`) |
 | `15_comments_strings.krx` | Block comments, multiline strings |
+| `16_ergonomics_and_builtins.krx` | `%`, multi-arg `print`, string coercion, UTF-8 `.length`/`str[i]`, `str`/`int`/`float`/`type` |
 
 ---
 

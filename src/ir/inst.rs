@@ -30,6 +30,7 @@ impl From<BinaryOperator> for IrBinOp {
             BinaryOperator::GreaterOrEqual => IrBinOp::Ge,
             BinaryOperator::LessOrEqual => IrBinOp::Le,
             BinaryOperator::And | BinaryOperator::Or => unreachable!("handled via CFG"),
+            BinaryOperator::Modulo => unreachable!("not supported in legacy IR"),
         }
     }
 }

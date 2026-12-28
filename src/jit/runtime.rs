@@ -20,7 +20,7 @@ pub type JitFn =
 
 #[repr(C)]
 pub struct KriaRuntime {
-    pub print_fn: extern "C" fn(*mut KriaContext, LlvmValue),
+    pub print_fn: extern "C" fn(*mut KriaContext, *const LlvmValue, u32),
     pub input_fn: extern "C" fn(*mut KriaContext, LlvmValue, u8) -> LlvmValue,
     pub binop_fn: extern "C" fn(*mut KriaContext, u32, LlvmValue, LlvmValue) -> LlvmValue,
     pub unary_fn: extern "C" fn(*mut KriaContext, u32, LlvmValue) -> LlvmValue,
@@ -61,6 +61,7 @@ pub struct KriaRuntime {
     pub store_upvalue_fn: extern "C" fn(*mut KriaContext, u64, u32, *const LlvmValue),
     pub set_error_fn: extern "C" fn(*mut KriaContext, *const u8, u32),
     pub has_error_fn: extern "C" fn(*mut KriaContext) -> u32,
+    pub convert_fn: extern "C" fn(*mut KriaContext, u8, LlvmValue) -> LlvmValue,
 }
 
 #[repr(C)]
@@ -216,12 +217,20 @@ pub static RUNTIME_TABLE: KriaRuntime = KriaRuntime {
     store_upvalue_fn: rt_store_upvalue,
     set_error_fn: rt_set_error,
     has_error_fn: rt_has_error,
+    convert_fn: rt_convert,
 };
 
-extern "C" fn rt_print(ctx_ptr: *mut KriaContext, val: LlvmValue) {
+extern "C" fn rt_print(ctx_ptr: *mut KriaContext, args_ptr: *const LlvmValue, count: u32) {
     let ctx = unsafe { &mut *ctx_ptr };
-    let value = ctx.to_value(val);
-    println!("{}", value);
+    for i in 0..count {
+        if i > 0 {
+            print!(" ");
+        }
+        let raw = unsafe { *args_ptr.add(i as usize) };
+        let value = ctx.to_value(raw);
+        print!("{}", value);
+    }
+    println!();
 }
 
 extern "C" fn rt_input(ctx_ptr: *mut KriaContext, prompt: LlvmValue, type_mask: u8) -> LlvmValue {
@@ -259,6 +268,7 @@ extern "C" fn rt_binop(
         9 => BinaryOperator::LessOrEqual,
         10 => BinaryOperator::And,
         11 => BinaryOperator::Or,
+        12 => BinaryOperator::Modulo,
         _ => {
             ctx.set_error(format!("Unknown binary operator code {}", op_code));
             return LlvmValue::NULL;
@@ -306,27 +316,31 @@ extern "C" fn rt_binop(
             let eq = left_val == right_val;
             LlvmValue::bool(!eq)
         }
-        BinaryOperator::Add => match (&left_val, &right_val) {
-            (Value::String(l), Value::String(r)) => {
-                let s = StringValue::concat(l, r);
-                ctx.from_value(Value::String(s))
-            }
-            _ => {
-                let num_op = NumericOp::Add;
-                match apply_numeric_op(num_op, &left_val, &right_val) {
+        BinaryOperator::Add => {
+            if let Some(res) = crate::vm::try_concat_string_coerced(&left_val, &right_val) {
+                return match res {
                     Ok(v) => ctx.from_value(v),
-                    Err(e) => {
-                        ctx.set_error(numeric_error_message("Add", &left_val, &right_val, e));
+                    Err(err) => {
+                        ctx.set_error(err);
                         LlvmValue::NULL
                     }
+                };
+            }
+            let num_op = NumericOp::Add;
+            match apply_numeric_op(num_op, &left_val, &right_val) {
+                Ok(v) => ctx.from_value(v),
+                Err(e) => {
+                    ctx.set_error(numeric_error_message("Add", &left_val, &right_val, e));
+                    LlvmValue::NULL
                 }
             }
-        },
+        }
         _ => {
             let num_op = match op {
                 BinaryOperator::Subtract => NumericOp::Subtract,
                 BinaryOperator::Multiply => NumericOp::Multiply,
                 BinaryOperator::Divide => NumericOp::Divide,
+                BinaryOperator::Modulo => NumericOp::Modulo,
                 BinaryOperator::GreaterThan => NumericOp::Greater,
                 BinaryOperator::LessThan => NumericOp::Less,
                 BinaryOperator::GreaterOrEqual => NumericOp::GreaterEqual,
@@ -432,6 +446,10 @@ extern "C" fn rt_index_get(
                 },
             }
         }
+        (Some(Value::String(s)), TAG_INT) => {
+            let idx = index.payload as i64;
+            crate::vm::string_index_get(s.as_str(), idx)
+        }
         (Some(Value::Object(obj)), TAG_HEAP) => {
             match ctx.heap_objects.get(index.payload as usize) {
                 Some(Value::String(key)) => obj
@@ -509,6 +527,9 @@ extern "C" fn rt_index_set(
                 "Array index must be a number, found {:?}",
                 ctx.to_value(index)
             ));
+        }
+        (Some(Value::String(_)), _) => {
+            ctx.set_error("Cannot modify immutable string".to_string());
         }
         (Some(Value::Object(o)), TAG_HEAP) => {
             let val = ctx.to_value(raw_val);
@@ -786,7 +807,7 @@ extern "C" fn rt_member_len(ctx_ptr: *mut KriaContext, object: LlvmValue) -> Llv
     let obj = ctx.to_value(object);
     let len = match &obj {
         Value::Array(a) => a.len() as i64,
-        Value::String(s) => s.len() as i64,
+        Value::String(s) => crate::vm::string_char_len(s.as_str()),
         Value::Object(o) => o.fields.borrow().len() as i64,
         _ => 0,
     };
@@ -796,18 +817,20 @@ extern "C" fn rt_member_len(ctx_ptr: *mut KriaContext, object: LlvmValue) -> Llv
 extern "C" fn rt_type(ctx_ptr: *mut KriaContext, value: LlvmValue) -> LlvmValue {
     let ctx = unsafe { &mut *ctx_ptr };
     let v = ctx.to_value(value);
-    let name = match v {
-        Value::Number(_) | Value::Float(_) => "number",
-        Value::String(_) => "string",
-        Value::Boolean(_) => "boolean",
-        Value::Null => "null",
-        #[cfg(test)]
-        Value::Function { .. } => "function",
-        Value::RegisterFunction { .. } => "function",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    };
+    let name = crate::vm::value_type_name(&v);
     ctx.from_value(Value::String(StringValue::from(name)))
+}
+
+extern "C" fn rt_convert(ctx_ptr: *mut KriaContext, kind: u8, value: LlvmValue) -> LlvmValue {
+    let ctx = unsafe { &mut *ctx_ptr };
+    let v = ctx.to_value(value);
+    match crate::vm::convert_value(kind, &v) {
+        Ok(converted) => ctx.from_value(converted),
+        Err(err) => {
+            ctx.set_error(err);
+            LlvmValue::NULL
+        }
+    }
 }
 
 extern "C" fn rt_ksl_call(

@@ -1,0 +1,29 @@
+print("=== Modulo (%) ===")
+print("7 % 3 =", 7 % 3)
+print("-7 % 3 =", -7 % 3)
+print("5.5 % 2.0 =", 5.5 % 2.0)
+print("7 % 2.5 =", 7 % 2.5)
+
+print()
+print("=== Multi-arg print & String Coercion ===")
+set loss = 0.12
+print("Loss:", loss, "Epoch:", 5, "Done:", true)
+print("Inline coercion -> " + "Loss: " + loss + ", ok=" + true + ", empty=" + null)
+
+print()
+print("=== UTF-8 Length & String Indexing ===")
+set word = "çğıöşü"
+print("Word:", word, "Length:", word.length)
+print("First char:", word[0], "Second char:", word[1])
+print("Out of bounds:", word[99], "Negative:", word[-1])
+
+print()
+print("=== Global Conversions & type() ===")
+print("type(42) =", type(42))
+print("type(3.14) =", type(3.14))
+print("int(3.9) =", int(3.9))
+print("int(true) =", int(true), "int(false) =", int(false))
+print("int(\" 128 \") =", int(" 128 "))
+print("float(5) =", float(5))
+print("float(\" 2.5 \") =", float(" 2.5 "))
+print("str([1, 2, 3]) =", str([1, 2, 3]))

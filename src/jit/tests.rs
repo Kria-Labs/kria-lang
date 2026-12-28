@@ -404,3 +404,118 @@ fn test_jit_loop_scalar_type_change_fallback() {
     assert_eq!(result, Ok(()));
     assert!(matches!(global("i"), crate::vm::Value::Float(v) if (v - 5.5).abs() < 1e-9));
 }
+
+#[test]
+fn test_jit_and_vm_modulo_coercion_strings_and_builtins() {
+    let source = "\
+set m_pos = 7 % 3
+set m_neg = -7 % 3
+set m_flt = 5.5 % 2.0
+set m_mix = 7 % 2.5
+set c_flt = \"Loss: \" + 0.12
+set c_int = 42 + \"px\"
+set c_bool = \"ok=\" + true
+set c_null = \"val=\" + null
+set s_utf8 = \"çğıöşü\"
+set s_len = s_utf8.length
+set s_ascii_len = \"kria\".length
+set s_ch0 = s_utf8[0]
+set s_ch1 = s_utf8[1]
+set s_oob = s_utf8[10]
+set s_neg = s_utf8[-1]
+set arr = [1, 2]
+set a_oob = arr[5]
+set t_int = type(10)
+set t_flt = type(1.5)
+set t_str = type(\"hi\")
+set t_bool = type(false)
+set t_null = type(null)
+set v_str_i = str(42)
+set v_str_b = str(true)
+set v_str_n = str(null)
+set v_str_a = str([1, 2])
+set v_int_f = int(3.9)
+set v_int_fn = int(-3.9)
+set v_int_bt = int(true)
+set v_int_bf = int(false)
+set v_int_s = int(\" 42 \")
+set v_flt_i = float(5)
+set v_flt_bt = float(true)
+set v_flt_bf = float(false)
+set v_flt_s = float(\" 3.25 \")
+print(\"ok\", 1, true, null)
+print()
+";
+
+    // Run on Register VM
+    let module = compile_to_ssa(source);
+    let mut vm = crate::vm::RegisterVM::new();
+    vm.execute(&module).expect("register vm execute");
+    let vm_global = |name: &str| {
+        let slot = module.globals[name] as usize;
+        vm.global(slot)
+    };
+
+    // Run on LLVM JIT
+    let (jit_res, jit_global) = run_jit_globals(source);
+    assert_eq!(jit_res, Ok(()));
+
+    for (name, expected) in [
+        ("m_pos", crate::vm::Value::Number(1)),
+        ("m_neg", crate::vm::Value::Number(-1)),
+        ("m_flt", crate::vm::Value::Float(1.5)),
+        ("m_mix", crate::vm::Value::Float(2.0)),
+        ("c_flt", crate::vm::Value::String(crate::vm::StringValue::from("Loss: 0.12"))),
+        ("c_int", crate::vm::Value::String(crate::vm::StringValue::from("42px"))),
+        ("c_bool", crate::vm::Value::String(crate::vm::StringValue::from("ok=true"))),
+        ("c_null", crate::vm::Value::String(crate::vm::StringValue::from("val=null"))),
+        ("s_len", crate::vm::Value::Number(6)),
+        ("s_ascii_len", crate::vm::Value::Number(4)),
+        ("s_ch0", crate::vm::Value::String(crate::vm::StringValue::from("ç"))),
+        ("s_ch1", crate::vm::Value::String(crate::vm::StringValue::from("ğ"))),
+        ("s_oob", crate::vm::Value::Null),
+        ("s_neg", crate::vm::Value::Null),
+        ("a_oob", crate::vm::Value::Null),
+        ("t_int", crate::vm::Value::String(crate::vm::StringValue::from("integer"))),
+        ("t_flt", crate::vm::Value::String(crate::vm::StringValue::from("float"))),
+        ("t_str", crate::vm::Value::String(crate::vm::StringValue::from("string"))),
+        ("t_bool", crate::vm::Value::String(crate::vm::StringValue::from("boolean"))),
+        ("t_null", crate::vm::Value::String(crate::vm::StringValue::from("null"))),
+        ("v_str_i", crate::vm::Value::String(crate::vm::StringValue::from("42"))),
+        ("v_str_b", crate::vm::Value::String(crate::vm::StringValue::from("true"))),
+        ("v_str_n", crate::vm::Value::String(crate::vm::StringValue::from("null"))),
+        ("v_str_a", crate::vm::Value::String(crate::vm::StringValue::from("[1, 2]"))),
+        ("v_int_f", crate::vm::Value::Number(3)),
+        ("v_int_fn", crate::vm::Value::Number(-3)),
+        ("v_int_bt", crate::vm::Value::Number(1)),
+        ("v_int_bf", crate::vm::Value::Number(0)),
+        ("v_int_s", crate::vm::Value::Number(42)),
+        ("v_flt_i", crate::vm::Value::Float(5.0)),
+        ("v_flt_bt", crate::vm::Value::Float(1.0)),
+        ("v_flt_bf", crate::vm::Value::Float(0.0)),
+        ("v_flt_s", crate::vm::Value::Float(3.25)),
+    ] {
+        assert_eq!(vm_global(name), expected, "RegisterVM mismatch for {}", name);
+        assert_eq!(jit_global(name), expected, "JIT mismatch for {}", name);
+    }
+
+    // Error parity checks
+    for (err_src, needle) in [
+        ("set x = 7 % 0\n", "Division by zero"),
+        ("set x = 7.0 % 0.0\n", "Division by zero"),
+        ("set x = \"a\" + [1]\n", "Cannot concatenate string with array"),
+        ("set x = \"a\" + { k: 1 }\n", "Cannot concatenate string with object"),
+        ("set s = \"abc\"\ns[0] = \"z\"\n", "immutable string"),
+        ("set x = int(\"nope\")\n", "Cannot convert string"),
+        ("set x = float(\"nope\")\n", "Cannot convert string"),
+    ] {
+        let module = compile_to_ssa(err_src);
+        let mut vm = crate::vm::RegisterVM::new();
+        let vm_err = vm.execute(&module).expect_err(err_src);
+        assert!(vm_err.contains(needle), "RegisterVM err '{}' missing '{}'", vm_err, needle);
+
+        let (jit_res, _) = run_jit_globals(err_src);
+        let jit_err = jit_res.expect_err(err_src);
+        assert!(jit_err.contains(needle), "JIT err '{}' missing '{}'", jit_err, needle);
+    }
+}

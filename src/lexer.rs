@@ -48,6 +48,7 @@ pub enum Token {
     Minus,
     Star,
     Slash,
+    Percent,
     Equal,
     EqualEqual,
     NotEqual,
@@ -372,6 +373,10 @@ impl<'a> Lexer<'a> {
                             self.advance();
                             return Token::Slash;
                         }
+                    }
+                    '%' => {
+                        self.advance();
+                        return Token::Percent;
                     }
                     '(' => {
                         self.advance();

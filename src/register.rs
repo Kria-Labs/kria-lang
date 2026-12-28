@@ -69,7 +69,7 @@ pub enum SsaInstruction {
         right: ValueId,
     },
     Print {
-        value: ValueId,
+        values: Vec<ValueId>,
     },
     Input {
         dst: ValueId,
@@ -161,6 +161,12 @@ pub enum SsaInstruction {
     },
     Type {
         dst: ValueId,
+        value: ValueId,
+    },
+    /// Built-in conversion: kind 0 = str, 1 = int, 2 = float.
+    Convert {
+        dst: ValueId,
+        kind: u8,
         value: ValueId,
     },
     KslCall {
@@ -687,6 +693,7 @@ impl FunctionLowerer {
             | SsaInstruction::IsObject { dst, .. }
             | SsaInstruction::MemberLength { dst, .. }
             | SsaInstruction::Type { dst, .. }
+            | SsaInstruction::Convert { dst, .. }
             | SsaInstruction::KslCall { dst, .. } => dst,
             _ => ValueId(u32::MAX),
         };
@@ -873,9 +880,12 @@ impl FunctionLowerer {
                     }
                 }
             }
-            Statement::Print(expression) => {
-                let value = self.lower_expression(expression)?;
-                self.emit(SsaInstruction::Print { value });
+            Statement::Print(expressions) => {
+                let mut values = Vec::with_capacity(expressions.len());
+                for expr in expressions {
+                    values.push(self.lower_expression(expr)?);
+                }
+                self.emit(SsaInstruction::Print { values });
             }
             Statement::Expression(expression) => {
                 let _ = self.lower_expression(expression)?;
@@ -2102,7 +2112,7 @@ impl FunctionLowerer {
             }
             Expression::FunctionCall { name, args } => {
                 match name.as_str() {
-                    "push" | "pop" | "rmv" | "type" => {
+                    "push" | "pop" | "rmv" | "type" | "str" | "int" | "float" => {
                         if name == "push" && args.len() == 2 {
                             let object = self.lower_expression(&args[0])?;
                             let value = self.lower_expression(&args[1])?;
@@ -2142,6 +2152,36 @@ impl FunctionLowerer {
                             let value = self.lower_expression(&args[0])?;
                             let dst = self.fresh_value();
                             self.emit(SsaInstruction::Type { dst, value });
+                            return Ok(dst);
+                        }
+                        if name == "str" && args.len() == 1 {
+                            let value = self.lower_expression(&args[0])?;
+                            let dst = self.fresh_value();
+                            self.emit(SsaInstruction::Convert {
+                                dst,
+                                kind: 0,
+                                value,
+                            });
+                            return Ok(dst);
+                        }
+                        if name == "int" && args.len() == 1 {
+                            let value = self.lower_expression(&args[0])?;
+                            let dst = self.fresh_value();
+                            self.emit(SsaInstruction::Convert {
+                                dst,
+                                kind: 1,
+                                value,
+                            });
+                            return Ok(dst);
+                        }
+                        if name == "float" && args.len() == 1 {
+                            let value = self.lower_expression(&args[0])?;
+                            let dst = self.fresh_value();
+                            self.emit(SsaInstruction::Convert {
+                                dst,
+                                kind: 2,
+                                value,
+                            });
                             return Ok(dst);
                         }
                     }

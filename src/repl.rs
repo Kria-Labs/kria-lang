@@ -43,7 +43,7 @@ impl ReplSession {
         let mut statements = statements;
         if let Some(crate::ast::Statement::Expression(expression)) = statements.last().cloned() {
             let last = statements.len() - 1;
-            statements[last] = crate::ast::Statement::Print(expression);
+            statements[last] = crate::ast::Statement::Print(vec![expression]);
         }
         let module = self.lowerer.lower_module(&statements)?;
         self.vm.execute_incremental(&module)?;

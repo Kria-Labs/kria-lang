@@ -115,7 +115,7 @@ impl<'a> LlvmCompiler<'a> {
             r#"            %Value = type { i64, i64 }
             %Context = type { %Value*, i64, %Value*, i32, i32 }
 %Runtime = type {
-    void (%Context*, %Value)*,
+    void (%Context*, %Value*, i32)*,
     %Value (%Context*, %Value, i8)*,
     %Value (%Context*, i32, %Value, %Value)*,
     %Value (%Context*, i32, %Value)*,
@@ -142,7 +142,8 @@ impl<'a> LlvmCompiler<'a> {
     %Value (%Context*, i64, i32)*,
     void (%Context*, i64, i32, %Value*)*,
     void (%Context*, i8*, i32)*,
-    i32 (%Context*)*
+    i32 (%Context*)*,
+    %Value (%Context*, i8, %Value)*
 }
 
 define private i1 @kria_is_truthy(%Value %val) {
@@ -689,8 +690,11 @@ ret_true:
                                 "  %bi_val_{tmp} = insertvalue %Value {{ i64 1, i64 0 }}, i64 %bi_res_{tmp}, 1\n"
                             ));
                         }
-                        BinaryOperator::Divide => {
-                            // `sdiv` is UB for x / 0 and MIN / -1; the runtime handles those.
+                        BinaryOperator::Divide | BinaryOperator::Modulo => {
+                            let is_mod = matches!(op, BinaryOperator::Modulo);
+                            let llvm_op = if is_mod { "srem" } else { "sdiv" };
+                            let op_code = if is_mod { 12 } else { 3 };
+                            // `sdiv`/`srem` are UB for x / 0 and MIN / -1; the runtime handles those.
                             s.push_str(&Self::emit_sdiv_guard(
                                 &format!("%bi_lnum_{tmp}"),
                                 &format!("%bi_rnum_{tmp}"),
@@ -700,7 +704,8 @@ ret_true:
                             ));
                             s.push_str(&format!("bi_dok_{tmp}:\n"));
                             s.push_str(&format!(
-                                "  %bi_res_{tmp} = sdiv i64 %bi_lnum_{tmp}, %bi_rnum_{tmp}\n"
+                                "  %bi_res_{tmp} = {} i64 %bi_lnum_{tmp}, %bi_rnum_{tmp}\n",
+                                llvm_op
                             ));
                             s.push_str(&format!(
                                 "  %bi_okval_{tmp} = insertvalue %Value {{ i64 1, i64 0 }}, i64 %bi_res_{tmp}, 1\n"
@@ -714,7 +719,8 @@ ret_true:
                                 "  %bi_dfn_{tmp} = load %Value (%Context*, i32, %Value, %Value)*, %Value (%Context*, i32, %Value, %Value)** %bi_dfn_ptr_{tmp}\n"
                             ));
                             s.push_str(&format!(
-                                "  %bi_dres_{tmp} = call %Value %bi_dfn_{tmp}(%Context* %ctx, i32 3, %Value %bi_l_{tmp}, %Value %bi_r_{tmp})\n"
+                                "  %bi_dres_{tmp} = call %Value %bi_dfn_{tmp}(%Context* %ctx, i32 {}, %Value %bi_l_{tmp}, %Value %bi_r_{tmp})\n",
+                                op_code
                             ));
                             s.push_str(&format!("  br label %bi_dcont_{tmp}\n"));
                             s.push_str(&format!("bi_dcont_{tmp}:\n"));
@@ -882,7 +888,7 @@ ret_true:
                             "  %b_r_payload_check_{tmp} = extractvalue %Value %b_r_{tmp}, 1\n"
                         ));
 
-                        let cond_name = if matches!(op, BinaryOperator::Divide) {
+                        let cond_name = if matches!(op, BinaryOperator::Divide | BinaryOperator::Modulo) {
                             s.push_str(&format!(
                                 "  %b_rn_{tmp} = extractvalue %Value %b_r_{tmp}, 1\n"
                             ));
@@ -949,7 +955,12 @@ ret_true:
                                     "  %b_fval_{tmp} = insertvalue %Value {{ i64 1, i64 0 }}, i64 %b_fres_{tmp}, 1\n"
                                 ));
                             }
-                            BinaryOperator::Divide => {
+                            BinaryOperator::Divide | BinaryOperator::Modulo => {
+                                let llvm_op = if matches!(op, BinaryOperator::Modulo) {
+                                    "srem"
+                                } else {
+                                    "sdiv"
+                                };
                                 s.push_str(&Self::emit_sdiv_guard(
                                     &format!("%b_fl_{tmp}"),
                                     &format!("%b_fr_{tmp}"),
@@ -959,7 +970,8 @@ ret_true:
                                 ));
                                 s.push_str(&format!("b_dok_{tmp}:\n"));
                                 s.push_str(&format!(
-                                    "  %b_fres_{tmp} = sdiv i64 %b_fl_{tmp}, %b_fr_{tmp}\n"
+                                    "  %b_fres_{tmp} = {} i64 %b_fl_{tmp}, %b_fr_{tmp}\n",
+                                    llvm_op
                                 ));
                                 s.push_str(&format!(
                                     "  %b_fval_{tmp} = insertvalue %Value {{ i64 1, i64 0 }}, i64 %b_fres_{tmp}, 1\n"
@@ -1050,7 +1062,7 @@ ret_true:
                         s.push_str(&format!(
                             "  %b_bf_{tmp} = and i1 %b_lfloat_tag_{tmp}, %b_rfloat_tag_{tmp}\n"
                         ));
-                        let float_cond = if matches!(op, BinaryOperator::Divide) {
+                        let float_cond = if matches!(op, BinaryOperator::Divide | BinaryOperator::Modulo) {
                             s.push_str(&format!(
                                 "  %b_fr_bits_check_{tmp} = extractvalue %Value %b_r_{tmp}, 1\n"
                             ));
@@ -1113,6 +1125,7 @@ ret_true:
                                 BinaryOperator::Subtract => "fsub",
                                 BinaryOperator::Multiply => "fmul",
                                 BinaryOperator::Divide => "fdiv",
+                                BinaryOperator::Modulo => "frem",
                                 _ => unreachable!(),
                             };
                             s.push_str(&format!(
@@ -1139,6 +1152,7 @@ ret_true:
                             BinaryOperator::Subtract => 1,
                             BinaryOperator::Multiply => 2,
                             BinaryOperator::Divide => 3,
+                            BinaryOperator::Modulo => 12,
                             BinaryOperator::Equals => 4,
                             BinaryOperator::NotEquals => 5,
                             BinaryOperator::GreaterThan => 6,
@@ -1168,21 +1182,41 @@ ret_true:
                         s.push_str(&format!("b_cont_{tmp}:\n"));
                     }
                 }
-                SsaInstruction::Print { value } => {
+                SsaInstruction::Print { values } => {
                     let tmp = self.fresh_id();
                     s.push_str(&format!(
                         "  %p_fn_ptr_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 0\n"
                     ));
                     s.push_str(&format!(
-                        "  %p_fn_{tmp} = load void (%Context*, %Value)*, void (%Context*, %Value)** %p_fn_ptr_{tmp}\n"
+                        "  %p_fn_{tmp} = load void (%Context*, %Value*, i32)*, void (%Context*, %Value*, i32)** %p_fn_ptr_{tmp}\n"
                     ));
-                    s.push_str(&format!(
-                        "  %p_val_{tmp} = load %Value, %Value* %reg_{}\n",
-                        value.0
-                    ));
-                    s.push_str(&format!(
-                        "  call void %p_fn_{tmp}(%Context* %ctx, %Value %p_val_{tmp})\n"
-                    ));
+                    if values.is_empty() {
+                        s.push_str(&format!(
+                            "  call void %p_fn_{tmp}(%Context* %ctx, %Value* null, i32 0)\n"
+                        ));
+                    } else {
+                        let count = values.len();
+                        s.push_str(&format!(
+                            "  %p_arr_{tmp} = alloca %Value, i32 {}\n",
+                            count
+                        ));
+                        for (i, val) in values.iter().enumerate() {
+                            s.push_str(&format!(
+                                "  %p_val_{tmp}_{i} = load %Value, %Value* %reg_{}\n",
+                                val.0
+                            ));
+                            s.push_str(&format!(
+                                "  %p_slot_{tmp}_{i} = getelementptr %Value, %Value* %p_arr_{tmp}, i32 {i}\n"
+                            ));
+                            s.push_str(&format!(
+                                "  store %Value %p_val_{tmp}_{i}, %Value* %p_slot_{tmp}_{i}\n"
+                            ));
+                        }
+                        s.push_str(&format!(
+                            "  call void %p_fn_{tmp}(%Context* %ctx, %Value* %p_arr_{tmp}, i32 {})\n",
+                            count
+                        ));
+                    }
                 }
                 SsaInstruction::Input {
                     dst,
@@ -1779,6 +1813,27 @@ ret_true:
                     ));
                     s.push_str(&format!(
                         "  store %Value %t_res_{tmp}, %Value* %reg_{}\n",
+                        dst.0
+                    ));
+                }
+                SsaInstruction::Convert { dst, kind, value } => {
+                    let tmp = self.fresh_id();
+                    s.push_str(&format!(
+                        "  %cv_v_{tmp} = load %Value, %Value* %reg_{}\n",
+                        value.0
+                    ));
+                    s.push_str(&format!(
+                        "  %cv_fn_ptr_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 28\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %cv_fn_{tmp} = load %Value (%Context*, i8, %Value)*, %Value (%Context*, i8, %Value)** %cv_fn_ptr_{tmp}\n"
+                    ));
+                    s.push_str(&format!(
+                        "  %cv_res_{tmp} = call %Value %cv_fn_{tmp}(%Context* %ctx, i8 {}, %Value %cv_v_{tmp})\n",
+                        kind
+                    ));
+                    s.push_str(&format!(
+                        "  store %Value %cv_res_{tmp}, %Value* %reg_{}\n",
                         dst.0
                     ));
                 }

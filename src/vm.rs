@@ -254,6 +254,7 @@ pub(crate) enum NumericOp {
     Subtract,
     Multiply,
     Divide,
+    Modulo,
     Equals,
     NotEquals,
     Greater,
@@ -280,6 +281,8 @@ pub(crate) fn apply_numeric_op(
             NumericOp::Multiply => Ok(Value::Number(left.wrapping_mul(*right))),
             NumericOp::Divide if *right == 0 => Err(NumericError::DivisionByZero),
             NumericOp::Divide => Ok(Value::Number(left.wrapping_div(*right))),
+            NumericOp::Modulo if *right == 0 => Err(NumericError::DivisionByZero),
+            NumericOp::Modulo => Ok(Value::Number(left.wrapping_rem(*right))),
             NumericOp::Equals => Ok(Value::Boolean(left == right)),
             NumericOp::NotEquals => Ok(Value::Boolean(left != right)),
             NumericOp::Greater => Ok(Value::Boolean(left > right)),
@@ -310,6 +313,8 @@ fn apply_register_int_op(
         BinaryOperator::Multiply => Ok(Value::Number(left.wrapping_mul(right))),
         BinaryOperator::Divide if right == 0 => Err(NumericError::DivisionByZero),
         BinaryOperator::Divide => Ok(Value::Number(left.wrapping_div(right))),
+        BinaryOperator::Modulo if right == 0 => Err(NumericError::DivisionByZero),
+        BinaryOperator::Modulo => Ok(Value::Number(left.wrapping_rem(right))),
         BinaryOperator::Equals => Ok(Value::Boolean(left == right)),
         BinaryOperator::NotEquals => Ok(Value::Boolean(left != right)),
         BinaryOperator::GreaterThan => Ok(Value::Boolean(left > right)),
@@ -327,7 +332,11 @@ fn apply_mixed_numeric_op(
     integer_is_left: bool,
 ) -> Result<Value, NumericError> {
     match op {
-        NumericOp::Add | NumericOp::Subtract | NumericOp::Multiply | NumericOp::Divide => {
+        NumericOp::Add
+        | NumericOp::Subtract
+        | NumericOp::Multiply
+        | NumericOp::Divide
+        | NumericOp::Modulo => {
             if integer_is_left {
                 apply_float_op(op, integer as f64, float)
             } else {
@@ -398,6 +407,7 @@ pub(crate) fn binary_operator_name(op: BinaryOperator) -> &'static str {
         BinaryOperator::Subtract => "Subtract",
         BinaryOperator::Multiply => "Multiply",
         BinaryOperator::Divide => "Divide",
+        BinaryOperator::Modulo => "Modulo",
         BinaryOperator::Equals => "Equals",
         BinaryOperator::NotEquals => "NotEquals",
         BinaryOperator::GreaterThan => "Greater",
@@ -438,12 +448,128 @@ fn apply_float_op(op: NumericOp, left: f64, right: f64) -> Result<Value, Numeric
         NumericOp::Multiply => Ok(Value::Float(left * right)),
         NumericOp::Divide if right == 0.0 => Err(NumericError::DivisionByZero),
         NumericOp::Divide => Ok(Value::Float(left / right)),
+        NumericOp::Modulo if right == 0.0 => Err(NumericError::DivisionByZero),
+        NumericOp::Modulo => Ok(Value::Float(left % right)),
         NumericOp::Equals
         | NumericOp::NotEquals
         | NumericOp::Greater
         | NumericOp::Less
         | NumericOp::GreaterEqual
         | NumericOp::LessEqual => Ok(apply_comparison_op(op, left.partial_cmp(&right))),
+    }
+}
+
+#[inline]
+pub(crate) fn string_char_len(s: &str) -> i64 {
+    if s.is_ascii() {
+        s.len() as i64
+    } else {
+        s.chars().count() as i64
+    }
+}
+
+#[inline]
+pub(crate) fn string_index_get(s: &str, idx: i64) -> Value {
+    if idx < 0 {
+        return Value::Null;
+    }
+    match s.chars().nth(idx as usize) {
+        Some(ch) => Value::String(StringValue::from(ch.to_string())),
+        None => Value::Null,
+    }
+}
+
+#[inline]
+pub(crate) fn value_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Number(_) => "integer",
+        Value::Float(_) => "float",
+        Value::String(_) => "string",
+        Value::Boolean(_) => "boolean",
+        Value::Null => "null",
+        #[cfg(test)]
+        Value::Function { .. } => "function",
+        Value::RegisterFunction { .. } => "function",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+pub(crate) fn try_concat_string_coerced(
+    left: &Value,
+    right: &Value,
+) -> Option<Result<Value, String>> {
+    match (left, right) {
+        (Value::String(l), Value::String(r)) => Some(Ok(Value::String(StringValue::concat(l, r)))),
+        (
+            Value::String(l),
+            Value::Number(_) | Value::Float(_) | Value::Boolean(_) | Value::Null,
+        ) => {
+            let mut out = String::from(l.as_str());
+            out.push_str(&right.to_string());
+            Some(Ok(Value::String(StringValue::from(out))))
+        }
+        (
+            Value::Number(_) | Value::Float(_) | Value::Boolean(_) | Value::Null,
+            Value::String(r),
+        ) => {
+            let mut out = left.to_string();
+            out.push_str(r.as_str());
+            Some(Ok(Value::String(StringValue::from(out))))
+        }
+        (Value::String(_), other) => Some(Err(format!(
+            "Cannot concatenate string with {}",
+            value_type_name(other)
+        ))),
+        (other, Value::String(_)) => Some(Err(format!(
+            "Cannot concatenate {} with string",
+            value_type_name(other)
+        ))),
+        _ => None,
+    }
+}
+
+pub(crate) fn convert_value(kind: u8, value: &Value) -> Result<Value, String> {
+    match kind {
+        0 => Ok(Value::String(StringValue::from(value.to_string()))),
+        1 => match value {
+            Value::Number(n) => Ok(Value::Number(*n)),
+            Value::Float(f) => {
+                if !f.is_finite() {
+                    return Err(format!("Cannot convert non-finite float {} to integer", f));
+                }
+                Ok(Value::Number(*f as i64))
+            }
+            Value::Boolean(b) => Ok(Value::Number(if *b { 1 } else { 0 })),
+            Value::String(s) => s
+                .as_str()
+                .trim()
+                .parse::<i64>()
+                .map(Value::Number)
+                .map_err(|_| format!("Cannot convert string '{}' to integer", s.as_str())),
+            other => Err(format!(
+                "Cannot convert {} to integer",
+                value_type_name(other)
+            )),
+        },
+        2 => match value {
+            Value::Float(f) => Ok(Value::Float(*f)),
+            Value::Number(n) => Ok(Value::Float(*n as f64)),
+            Value::Boolean(b) => Ok(Value::Float(if *b { 1.0 } else { 0.0 })),
+            Value::String(s) => s
+                .as_str()
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|f| f.is_finite())
+                .map(Value::Float)
+                .ok_or_else(|| format!("Cannot convert string '{}' to float", s.as_str())),
+            other => Err(format!(
+                "Cannot convert {} to float",
+                value_type_name(other)
+            )),
+        },
+        _ => Err(format!("Unknown conversion kind {}", kind)),
     }
 }
 
@@ -1149,17 +1275,15 @@ impl RegisterVM {
                             BinaryOperator::Add
                                 if matches!(
                                     (&self.frames[left_index], &self.frames[right_index]),
-                                    (Value::String(_), Value::String(_))
+                                    (Value::String(_), _) | (_, Value::String(_))
                                 ) =>
                             {
-                                let joined =
-                                    match (&self.frames[left_index], &self.frames[right_index]) {
-                                        (Value::String(left), Value::String(right)) => {
-                                            StringValue::concat(left, right)
-                                        }
-                                        _ => unreachable!(),
-                                    };
-                                self.frames[dst_index] = Value::String(joined);
+                                let joined = try_concat_string_coerced(
+                                    &self.frames[left_index],
+                                    &self.frames[right_index],
+                                )
+                                .unwrap()?;
+                                self.frames[dst_index] = joined;
                             }
                             _ if matches!(
                                 (&self.frames[left_index], &self.frames[right_index]),
@@ -1189,6 +1313,7 @@ impl RegisterVM {
                                     BinaryOperator::Subtract => NumericOp::Subtract,
                                     BinaryOperator::Multiply => NumericOp::Multiply,
                                     BinaryOperator::Divide => NumericOp::Divide,
+                                    BinaryOperator::Modulo => NumericOp::Modulo,
                                     BinaryOperator::GreaterThan => NumericOp::Greater,
                                     BinaryOperator::LessThan => NumericOp::Less,
                                     BinaryOperator::GreaterOrEqual => NumericOp::GreaterEqual,
@@ -1214,8 +1339,14 @@ impl RegisterVM {
                             }
                         }
                     }
-                    SsaInstruction::Print { value } => {
-                        println!("{}", self.frames[frame_base + value.0 as usize]);
+                    SsaInstruction::Print { values } => {
+                        for (i, value) in values.iter().enumerate() {
+                            if i > 0 {
+                                print!(" ");
+                            }
+                            print!("{}", self.frames[frame_base + value.0 as usize]);
+                        }
+                        println!();
                     }
                     SsaInstruction::Input {
                         dst,
@@ -1370,6 +1501,9 @@ impl RegisterVM {
                                     Value::Null
                                 }
                             }
+                            (Value::String(text), Value::Number(index)) => {
+                                string_index_get(text.as_str(), *index)
+                            }
                             (Value::Object(object), Value::String(index)) => object
                                 .fields
                                 .borrow()
@@ -1408,6 +1542,9 @@ impl RegisterVM {
                             }
                             (Value::Object(_), other) => {
                                 return Err(format!("Object key must be a string, found {:?}", other));
+                            }
+                            (Value::String(_), _) => {
+                                return Err("Cannot modify immutable string".to_string());
                             }
                             (other, _) => {
                                 return Err(format!("Cannot index-assign into {:?}", other));
@@ -1551,26 +1688,22 @@ impl RegisterVM {
                     SsaInstruction::MemberLength { dst, object } => {
                         let len = match &self.frames[frame_base + object.0 as usize] {
                             Value::Array(array) => array.len() as i64,
-                            Value::String(value) => value.len() as i64,
+                            Value::String(value) => string_char_len(value.as_str()),
                             Value::Object(object) => object.fields.borrow().len() as i64,
                             _ => 0,
                         };
                         self.frames[frame_base + dst.0 as usize] = Value::Number(len);
                     }
                     SsaInstruction::Type { dst, value } => {
-                        let type_name = match &self.frames[frame_base + value.0 as usize] {
-                            Value::Number(_) | Value::Float(_) => "number",
-                            Value::String(_) => "string",
-                            Value::Boolean(_) => "boolean",
-                            Value::Null => "null",
-                            #[cfg(test)]
-                            Value::Function { .. } => "function",
-                            Value::RegisterFunction { .. } => "function",
-                            Value::Array(_) => "array",
-                            Value::Object(_) => "object",
-                        };
+                        let type_name =
+                            value_type_name(&self.frames[frame_base + value.0 as usize]);
                         self.frames[frame_base + dst.0 as usize] =
                             Value::String(StringValue::from(type_name));
+                    }
+                    SsaInstruction::Convert { dst, kind, value } => {
+                        let converted =
+                            convert_value(*kind, &self.frames[frame_base + value.0 as usize])?;
+                        self.frames[frame_base + dst.0 as usize] = converted;
                     }
                     SsaInstruction::KslCall {
                         dst,
@@ -2682,15 +2815,7 @@ impl VM {
                 }
                 OP_TYPE => {
                     let val = self.pop()?;
-                    let type_name = match &val {
-                        Value::Number(_) | Value::Float(_) => "number",
-                        Value::String(_) => "string",
-                        Value::Boolean(_) => "boolean",
-                        Value::Null => "null",
-                        Value::Function { .. } | Value::RegisterFunction { .. } => "function",
-                        Value::Array(_) => "array",
-                        Value::Object(_) => "object",
-                    };
+                    let type_name = value_type_name(&val);
                     self.stack.push(Value::String(StringValue::from(type_name)));
                 }
                 OP_WAIT => {

@@ -80,10 +80,14 @@ fn collect_member_pairs_stmt(
 ) {
     match stmt {
         Statement::Assignment { value, .. }
-        | Statement::Print(value)
         | Statement::Return(Some(value))
         | Statement::Expression(value) => {
             collect_member_pairs_expr(value, assigned, seen, pairs);
+        }
+        Statement::Print(values) => {
+            for value in values {
+                collect_member_pairs_expr(value, assigned, seen, pairs);
+            }
         }
         Statement::If {
             branches,

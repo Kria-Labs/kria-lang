@@ -6,7 +6,7 @@ pub enum Statement {
         name: String,
         value: Expression,
     },
-    Print(Expression),
+    Print(Vec<Expression>),
     If {
         branches: Vec<(Expression, Vec<Statement>)>,
         else_branch: Option<Vec<Statement>>,
@@ -119,6 +119,7 @@ pub enum BinaryOperator {
     Subtract,
     Multiply,
     Divide,
+    Modulo,
     Equals,
     NotEquals,
     GreaterThan,

@@ -137,7 +137,7 @@ impl Bytecode {
 
     pub fn add_constant(&mut self, value: Value) -> u32 {
         for (i, c) in self.constants.iter().enumerate() {
-            if *c == value {
+            if std::mem::discriminant(c) == std::mem::discriminant(&value) && *c == value {
                 return i as u32;
             }
         }

@@ -335,11 +335,11 @@ impl Parser {
     fn parse_print(&mut self) -> Result<Statement, String> {
         self.expect(Token::Print)?;
         self.expect(Token::LParen)?;
-        let expr = self.parse_expression()?;
+        let args = self.parse_argument_list()?;
         self.expect(Token::RParen)?;
         self.expect_statement_end()?;
 
-        Ok(Statement::Print(expr))
+        Ok(Statement::Print(args))
     }
 
     fn parse_import(&mut self) -> Result<Statement, String> {
@@ -568,6 +568,15 @@ impl Parser {
                     left = Expression::BinaryOp {
                         left: Box::new(left),
                         op: BinaryOperator::Divide,
+                        right: Box::new(right),
+                    };
+                }
+                Token::Percent => {
+                    self.advance();
+                    let right = self.parse_unary()?;
+                    left = Expression::BinaryOp {
+                        left: Box::new(left),
+                        op: BinaryOperator::Modulo,
                         right: Box::new(right),
                     };
                 }

@@ -79,9 +79,9 @@ pub fn has_unknown_side_effects(body: &[Statement]) -> bool {
 fn statement_has_unknown_side_effects(stmt: &Statement) -> bool {
     match stmt {
         Statement::Assignment { value, .. }
-        | Statement::Print(value)
         | Statement::Return(Some(value))
         | Statement::Expression(value) => expression_has_side_effects(value),
+        Statement::Print(values) => values.iter().any(expression_has_side_effects),
         Statement::If {
             branches,
             else_branch,
@@ -138,10 +138,14 @@ fn collect_member_pairs_stmt(
 ) {
     match stmt {
         Statement::Assignment { value, .. }
-        | Statement::Print(value)
         | Statement::Return(Some(value))
         | Statement::Expression(value) => {
             collect_member_pairs_expr(value, assigned, seen, pairs);
+        }
+        Statement::Print(values) => {
+            for value in values {
+                collect_member_pairs_expr(value, assigned, seen, pairs);
+            }
         }
         Statement::If {
             branches,
@@ -253,6 +257,7 @@ pub fn fold_binary_literal(
             BinaryOperator::Subtract => NumericOp::Subtract,
             BinaryOperator::Multiply => NumericOp::Multiply,
             BinaryOperator::Divide => NumericOp::Divide,
+            BinaryOperator::Modulo => NumericOp::Modulo,
             BinaryOperator::Equals => NumericOp::Equals,
             BinaryOperator::NotEquals => NumericOp::NotEquals,
             BinaryOperator::GreaterThan => NumericOp::Greater,
