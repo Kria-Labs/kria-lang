@@ -6,6 +6,7 @@
 
 <p align="center">
   A small, fast programming language — Rust Register VM, <code>.krx</code> sources.
+  A small, fast programming language — LLVM JIT & Rust Register VM, <code>.krx</code> sources.
 </p>
 
 <p align="center">
@@ -45,6 +46,7 @@ cargo build --release
 ```
 
 Source files use the experimental native LLVM-based JIT compiler by default.
+Source files use the native LLVM-based JIT compiler by default.
 Set `KRIA_BACKEND=register` to use the Register VM instead:
 
 ```bash
@@ -135,6 +137,8 @@ print(math.add(2, 3))
 - A module imported from several files is loaded and run once
 - Relative paths (`./`, `../`) for user modules, or `ksl/...` for the built-in **Kria Standard Library (KSL)** (e.g. `import time from "ksl/time"`); circular imports are rejected
 - **Kria Standard Library (KSL)** is bundled directly in Kria's source/runtime — no external package manager required
+- Relative paths (`./`, `../`) for user modules, or `ksl/...` for the built-in **Kria Standard Library (KSL)**; circular imports are rejected
+- **KSL** is bundled directly inside Kria's runtime (no external package manager required). Currently available: `ksl/time` (`time.wait(ms)`, `time.sleep(s)`, `time.now`, `time.monotonic(name)`, `time.elapsed(name)`, `time.datetime`, `time.date`).
 
 ---
 
@@ -161,11 +165,14 @@ Runnable samples live under [`examples/`](examples/):
 ```text
 Source (.krx) → Lexer → Parser → SSA/module → Register VM
                                       └→ LLVM JIT (experimental)
+                                      └→ LLVM JIT (default for files)
 ```
 
 - LLVM JIT is the default for source-file execution from the CLI; set
   `KRIA_BACKEND=register` to use the Register VM
 - REPL uses the Register VM with persistent globals and functions
+- **LLVM JIT** is the default for source-file execution from the CLI and requires a native Clang toolchain at run time (see [Platform requirements](#platform-requirements))
+- **Register VM** is used for the interactive REPL and when `KRIA_BACKEND=register` is set
 - SSA register instructions, global/local/upvalue storage, call frames, and closures
 - LLVM JIT is experimental and requires a native Clang toolchain at run time
   (see [Platform requirements](#platform-requirements))
@@ -173,6 +180,8 @@ Source (.krx) → Lexer → Parser → SSA/module → Register VM
 - Monomorphic object-property caches and shared closure environments
 - Implementation: [`src/`](src/) (`lexer`, `parser`, `register`, `vm`, `jit`,
   `repl`, `modules`, `project`)
+- Compact integer array storage (`Ints`), flat per-site object-property caches, and shared closure environments
+- Implementation: [`src/`](src/) (`lexer`, `parser`, `register`, `vm`, `jit`, `ksl`, `repl`, `modules`, `project`)
 
 ---
 
@@ -188,16 +197,37 @@ The primary workload timing is measured in-process to exclude process startup:
 Node.js and Python time the workload directly, while a small Rust harness times
 Kria VM execution. Kria source compilation, end-to-end process time, and a
 minimal startup baseline are reported separately.
+JIT, Node.js, Python, Java, and Lua implementations across numeric work,
+control flow, calls, closures, collections, and strings at two workload sizes,
+reporting both **execution time** and **average / peak RAM usage**.
+Python, Java, and Lua are optional; missing runtimes are reported as skipped.
+Workload order is randomized, exit status and integer results are validated,
+and raw samples plus a Markdown table and JSON summary are saved under
+`benchmarks/results/`.
+
+Primary timing is measured in-process to exclude startup overhead (via a small
+Rust harness for Kria); compile time, end-to-end process time, and a startup
+baseline are reported separately.
 
 ```bash
 node benchmarks/run.mjs
 # or: ./benchmarks/benchmarks.sh
+# or all runtimes:
+node benchmarks/run.mjs --languages register,jit,node,python,java,lua --warmup 1 --runs 3
 ```
 
 On Windows PowerShell, run `.\benchmarks\benchmarks.ps1`.
 The runner builds Kria in release mode unless `--no-build` is provided.
+On Windows PowerShell, you can also run `.\benchmarks\benchmarks.ps1` (or
+`./benchmarks/benchmarks.sh` on macOS/Linux). The runner builds Kria in release
+mode unless `--no-build` is provided.
 
 By default the runner uses 2 warmups and 7 measured runs. For a quick check:
+Defaults: `--languages register,node,python`, `--sizes small,large`,
+`--warmup 2`, `--runs 7`. Additional options: `--seed N`, `--output DIR`, and
+env vars `BENCH_PYTHON`, `BENCH_JAVA` / `BENCH_JAVAC`, `BENCH_LUA`,
+`BENCH_KRIA`, `BENCH_KRIA_BENCH`. Results include median, p90, MAD, raw samples,
+runtime versions, host info, and binary/suite SHA-256 hashes.
 
 ```bash
 node benchmarks/run.mjs --sizes small --warmup 0 --runs 1
