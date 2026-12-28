@@ -13,7 +13,6 @@ use std::sync::Arc;
 enum HeapIdentity {
     Array(usize),
     Object(usize),
-    Closure(usize, usize),
 }
 
 pub type JitFn =
@@ -36,7 +35,7 @@ pub struct KriaRuntime {
     pub index_get_fn: extern "C" fn(*mut KriaContext, LlvmValue, LlvmValue) -> LlvmValue,
     pub index_set_fn: extern "C" fn(*mut KriaContext, LlvmValue, LlvmValue, *const LlvmValue),
     pub prop_get_fn: extern "C" fn(*mut KriaContext, LlvmValue, u32, *const u8, u32) -> LlvmValue,
-    pub prop_set_fn: extern "C" fn(*mut KriaContext, LlvmValue, *const u8, u32, *const LlvmValue),
+    pub prop_set_fn: extern "C" fn(*mut KriaContext, LlvmValue, u32, *const u8, u32, *const LlvmValue),
     pub array_len_fn: extern "C" fn(*mut KriaContext, LlvmValue) -> LlvmValue,
     pub array_push_fn: extern "C" fn(*mut KriaContext, LlvmValue, *const LlvmValue),
     pub array_pop_fn: extern "C" fn(*mut KriaContext, LlvmValue) -> LlvmValue,
@@ -75,8 +74,7 @@ pub struct KriaContext {
     pub globals: Vec<LlvmValue>,
     pub heap_objects: Vec<Value>,
     heap_identities: HashMap<HeapIdentity, usize>,
-    property_cache: HashMap<(u32, usize), (u64, usize)>,
-    pub upvalue_cells: Vec<Rc<RefCell<Vec<Value>>>>,
+    property_cache: Vec<(usize, u64, usize)>,
     pub function_ptrs: Vec<JitFn>,
     pub constants: Vec<LlvmValue>,
     pub error: Option<String>,
@@ -95,8 +93,7 @@ impl KriaContext {
             globals,
             heap_objects: Vec::new(),
             heap_identities: HashMap::new(),
-            property_cache: HashMap::new(),
-            upvalue_cells: Vec::new(),
+            property_cache: Vec::new(),
             function_ptrs: Vec::new(),
             constants: Vec::with_capacity(constants.len()),
             error: None,
@@ -150,13 +147,7 @@ impl KriaContext {
                     Value::Object(object) => {
                         Some(HeapIdentity::Object(Rc::as_ptr(object) as usize))
                     }
-                    Value::RegisterFunction {
-                        function_index,
-                        captures,
-                    } => Some(HeapIdentity::Closure(
-                        Rc::as_ptr(captures) as usize,
-                        *function_index,
-                    )),
+                    Value::RegisterFunction { .. } => None,
                     #[cfg(test)]
                     Value::Function { .. } => None,
                     Value::String(_) => None,
@@ -381,15 +372,7 @@ extern "C" fn rt_build_array(
         let item = unsafe { *elements_ptr.add(i as usize) };
         values.push(ctx.to_value(item));
     }
-    let is_mut = mutable != 0;
-    let data = ArrayData {
-        mutable: is_mut,
-        elements: if is_mut {
-            ArrayElements::Mutable(RefCell::new(values))
-        } else {
-            ArrayElements::Immutable(values)
-        },
-    };
+    let data = ArrayData::from_values(values, mutable != 0);
     ctx.from_value(Value::Array(Rc::new(data)))
 }
 
@@ -422,31 +405,45 @@ extern "C" fn rt_index_get(
     index: LlvmValue,
 ) -> LlvmValue {
     let ctx = unsafe { &mut *ctx_ptr };
-    let res = if object.tag != TAG_HEAP {
-        Value::Null
-    } else {
-        match (ctx.heap_objects.get(object.payload as usize), index.tag) {
-            (Some(Value::Array(array)), TAG_INT) => {
-                let idx = index.payload as i64;
-                if idx >= 0 {
-                    array.get_cloned(idx as usize).unwrap_or(Value::Null)
-                } else {
-                    Value::Null
-                }
+    if object.tag != TAG_HEAP {
+        return LlvmValue::NULL;
+    }
+    let res = match (ctx.heap_objects.get(object.payload as usize), index.tag) {
+        (Some(Value::Array(array)), TAG_INT) => {
+            let idx = index.payload as i64;
+            if idx < 0 {
+                return LlvmValue::NULL;
             }
-            (Some(Value::Object(obj)), TAG_HEAP) => {
-                match ctx.heap_objects.get(index.payload as usize) {
-                    Some(Value::String(key)) => obj
-                        .fields
-                        .borrow()
-                        .get(key.as_str())
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                    _ => Value::Null,
+            let elems = array.elements.borrow();
+            match &*elems {
+                ArrayElements::Ints(v) => {
+                    return match v.get(idx as usize) {
+                        Some(&n) => LlvmValue::int(n),
+                        None => LlvmValue::NULL,
+                    };
                 }
+                ArrayElements::Mutable(v) | ArrayElements::Immutable(v) => match v.get(idx as usize)
+                {
+                    Some(Value::Number(n)) => return LlvmValue::int(*n),
+                    Some(Value::Float(f)) => return LlvmValue::float(*f),
+                    Some(Value::Boolean(b)) => return LlvmValue::bool(*b),
+                    Some(Value::Null) | None => return LlvmValue::NULL,
+                    Some(other) => other.clone(),
+                },
             }
-            _ => Value::Null,
         }
+        (Some(Value::Object(obj)), TAG_HEAP) => {
+            match ctx.heap_objects.get(index.payload as usize) {
+                Some(Value::String(key)) => obj
+                    .fields
+                    .borrow()
+                    .get(key.as_str())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                _ => return LlvmValue::NULL,
+            }
+        }
+        _ => return LlvmValue::NULL,
     };
     ctx.from_value(res)
 }
@@ -458,7 +455,7 @@ extern "C" fn rt_index_set(
     value_ptr: *const LlvmValue,
 ) {
     let ctx = unsafe { &mut *ctx_ptr };
-    let val = ctx.to_value(unsafe { *value_ptr });
+    let raw_val = unsafe { *value_ptr };
 
     if object.tag != TAG_HEAP {
         ctx.set_error(format!(
@@ -472,7 +469,38 @@ extern "C" fn rt_index_set(
             let idx = index.payload as i64;
             if idx < 0 {
                 ctx.set_error("Array index must be non-negative".to_string());
-            } else if let Err(e) = arr.set_at(idx as usize, val) {
+                return;
+            }
+            if raw_val.tag == TAG_INT {
+                let mut elems = arr.elements.borrow_mut();
+                match &mut *elems {
+                    ArrayElements::Ints(v) => {
+                        if let Some(slot) = v.get_mut(idx as usize) {
+                            *slot = raw_val.payload as i64;
+                        } else {
+                            drop(elems);
+                            ctx.set_error(format!("Array index {} out of bounds", idx));
+                        }
+                        return;
+                    }
+                    ArrayElements::Mutable(v) => {
+                        if let Some(slot) = v.get_mut(idx as usize) {
+                            *slot = Value::Number(raw_val.payload as i64);
+                        } else {
+                            drop(elems);
+                            ctx.set_error(format!("Array index {} out of bounds", idx));
+                        }
+                        return;
+                    }
+                    ArrayElements::Immutable(_) => {
+                        drop(elems);
+                        ctx.set_error("Cannot modify immutable array".to_string());
+                        return;
+                    }
+                }
+            }
+            let val = ctx.to_value(raw_val);
+            if let Err(e) = arr.set_at(idx as usize, val) {
                 ctx.set_error(e);
             }
         }
@@ -483,6 +511,7 @@ extern "C" fn rt_index_set(
             ));
         }
         (Some(Value::Object(o)), TAG_HEAP) => {
+            let val = ctx.to_value(raw_val);
             let key = match ctx.heap_objects.get(index.payload as usize) {
                 Some(Value::String(key)) => key.to_arc_str(),
                 _ => {
@@ -494,9 +523,10 @@ extern "C" fn rt_index_set(
                 }
             };
             let mut fields = o.fields.borrow_mut();
-            let is_new = !fields.contains_key(key.as_ref());
-            fields.insert(key, val);
-            if is_new {
+            if let Some(existing) = fields.get_mut(key.as_ref()) {
+                *existing = val;
+            } else {
+                fields.insert(key, val);
                 o.shape_version.set(o.shape_version.get().wrapping_add(1));
             }
         }
@@ -523,35 +553,55 @@ extern "C" fn rt_prop_get(
     member_len: u32,
 ) -> LlvmValue {
     let ctx = unsafe { &mut *ctx_ptr };
-    let slice = unsafe { std::slice::from_raw_parts(member_ptr, member_len as usize) };
-    let member = std::str::from_utf8(slice).unwrap_or("");
+    if object.tag != TAG_HEAP {
+        return LlvmValue::NULL;
+    }
     let object_index = object.payload as usize;
-    let res = if object.tag != TAG_HEAP {
-        Value::Null
-    } else if let Some(Value::Object(obj)) = ctx.heap_objects.get(object_index) {
+    let res = if let Some(Value::Object(obj)) = ctx.heap_objects.get(object_index) {
         let version = obj.shape_version.get();
+        let site_idx = site as usize;
         let cached = ctx
             .property_cache
-            .get(&(site, object_index))
-            .filter(|(cached_version, _)| *cached_version == version)
-            .map(|(_, index)| *index);
+            .get(site_idx)
+            .filter(|&&(cached_obj, cached_version, _)| {
+                cached_obj == object_index && cached_version == version
+            })
+            .map(|&(_, _, field_idx)| field_idx);
         let fields = obj.fields.borrow();
-        if let Some(value) = cached.and_then(|index| fields.get_index(index).map(|(_, v)| v)) {
-            value.clone()
-        } else if let Some(index) = fields.get_index_of(member) {
-            let value = fields.get_index(index).map(|(_, value)| value.clone());
-            if let Some(value) = value {
-                ctx.property_cache
-                    .insert((site, object_index), (version, index));
-                value
-            } else {
-                Value::Null
+        if let Some(field_idx) = cached {
+            if let Some((_, val)) = fields.get_index(field_idx) {
+                return match val {
+                    Value::Number(n) => LlvmValue::int(*n),
+                    Value::Float(f) => LlvmValue::float(*f),
+                    Value::Boolean(b) => LlvmValue::bool(*b),
+                    Value::Null => LlvmValue::NULL,
+                    other => {
+                        let cloned = other.clone();
+                        drop(fields);
+                        ctx.from_value(cloned)
+                    }
+                };
+            }
+        }
+        let slice = unsafe { std::slice::from_raw_parts(member_ptr, member_len as usize) };
+        let member = std::str::from_utf8(slice).unwrap_or("");
+        if let Some(index) = fields.get_index_of(member) {
+            if site_idx >= ctx.property_cache.len() {
+                ctx.property_cache.resize(site_idx + 1, (usize::MAX, 0, 0));
+            }
+            ctx.property_cache[site_idx] = (object_index, version, index);
+            match fields.get_index(index).map(|(_, v)| v) {
+                Some(Value::Number(n)) => return LlvmValue::int(*n),
+                Some(Value::Float(f)) => return LlvmValue::float(*f),
+                Some(Value::Boolean(b)) => return LlvmValue::bool(*b),
+                Some(Value::Null) | None => return LlvmValue::NULL,
+                Some(other) => other.clone(),
             }
         } else {
-            Value::Null
+            return LlvmValue::NULL;
         }
     } else {
-        Value::Null
+        return LlvmValue::NULL;
     };
     ctx.from_value(res)
 }
@@ -559,24 +609,56 @@ extern "C" fn rt_prop_get(
 extern "C" fn rt_prop_set(
     ctx_ptr: *mut KriaContext,
     object: LlvmValue,
+    site: u32,
     member_ptr: *const u8,
     member_len: u32,
     value_ptr: *const LlvmValue,
 ) {
     let ctx = unsafe { &mut *ctx_ptr };
-    let slice = unsafe { std::slice::from_raw_parts(member_ptr, member_len as usize) };
-    let member = std::str::from_utf8(slice).unwrap_or("");
-    let obj = ctx.to_value(object);
-    let val = ctx.to_value(unsafe { *value_ptr });
+    if object.tag != TAG_HEAP {
+        let slice = unsafe { std::slice::from_raw_parts(member_ptr, member_len as usize) };
+        let member = std::str::from_utf8(slice).unwrap_or("");
+        ctx.set_error(format!("Cannot set property '{}' on non-object", member));
+        return;
+    }
+    let object_index = object.payload as usize;
+    let raw_val = unsafe { *value_ptr };
+    let val = ctx.to_value(raw_val);
 
-    if let Value::Object(o) = &obj {
+    if let Some(Value::Object(o)) = ctx.heap_objects.get(object_index) {
+        let version = o.shape_version.get();
+        let site_idx = site as usize;
+        if let Some(&(cached_obj, cached_version, field_idx)) = ctx.property_cache.get(site_idx) {
+            if cached_obj == object_index && cached_version == version {
+                if let Some((_, slot)) = o.fields.borrow_mut().get_index_mut(field_idx) {
+                    *slot = val;
+                    return;
+                }
+            }
+        }
+        let slice = unsafe { std::slice::from_raw_parts(member_ptr, member_len as usize) };
+        let member = std::str::from_utf8(slice).unwrap_or("");
         let mut fields = o.fields.borrow_mut();
-        let is_new = !fields.contains_key(member);
-        fields.insert(Arc::from(member), val);
-        if is_new {
-            o.shape_version.set(o.shape_version.get().wrapping_add(1));
+        if let Some(index) = fields.get_index_of(member) {
+            if let Some((_, slot)) = fields.get_index_mut(index) {
+                *slot = val;
+            }
+            if site_idx >= ctx.property_cache.len() {
+                ctx.property_cache.resize(site_idx + 1, (usize::MAX, 0, 0));
+            }
+            ctx.property_cache[site_idx] = (object_index, version, index);
+        } else {
+            let (index, _) = fields.insert_full(Arc::from(member), val);
+            let new_version = version.wrapping_add(1);
+            o.shape_version.set(new_version);
+            if site_idx >= ctx.property_cache.len() {
+                ctx.property_cache.resize(site_idx + 1, (usize::MAX, 0, 0));
+            }
+            ctx.property_cache[site_idx] = (object_index, new_version, index);
         }
     } else {
+        let slice = unsafe { std::slice::from_raw_parts(member_ptr, member_len as usize) };
+        let member = std::str::from_utf8(slice).unwrap_or("");
         ctx.set_error(format!("Cannot set property '{}' on non-object", member));
     }
 }
@@ -600,52 +682,59 @@ extern "C" fn rt_array_push(
     value_ptr: *const LlvmValue,
 ) {
     let ctx = unsafe { &mut *ctx_ptr };
-    let obj = ctx.to_value(object);
-    let val = ctx.to_value(unsafe { *value_ptr });
-    if let Value::Array(a) = &obj {
-        if let Err(e) = a.push(val) {
-            ctx.set_error(e);
+    let raw_val = unsafe { *value_ptr };
+    if object.tag == TAG_HEAP {
+        if let Some(Value::Array(a)) = ctx.heap_objects.get(object.payload as usize) {
+            let res = if raw_val.tag == TAG_INT {
+                a.push_int(raw_val.payload as i64)
+            } else {
+                let val = ctx.to_value(raw_val);
+                a.push(val)
+            };
+            if let Err(e) = res {
+                ctx.set_error(e);
+            }
+            return;
         }
-    } else {
-        ctx.set_error(format!("push() expects an array, found {:?}", obj));
     }
+    let obj = ctx.to_value(object);
+    ctx.set_error(format!("push() expects an array, found {:?}", obj));
 }
 
 extern "C" fn rt_array_pop(ctx_ptr: *mut KriaContext, object: LlvmValue) -> LlvmValue {
     let ctx = unsafe { &mut *ctx_ptr };
-    let obj = ctx.to_value(object);
-    match &obj {
-        Value::Array(a) => match a.pop() {
-            Ok(v) => ctx.from_value(v),
-            Err(e) => {
-                ctx.set_error(e);
-                LlvmValue::NULL
-            }
-        },
-        other => {
-            ctx.set_error(format!("pop() expects an array, found {:?}", other));
-            LlvmValue::NULL
+    if object.tag == TAG_HEAP {
+        if let Some(Value::Array(a)) = ctx.heap_objects.get(object.payload as usize) {
+            return match a.pop() {
+                Ok(v) => ctx.from_value(v),
+                Err(e) => {
+                    ctx.set_error(e);
+                    LlvmValue::NULL
+                }
+            };
         }
     }
+    let obj = ctx.to_value(object);
+    ctx.set_error(format!("pop() expects an array, found {:?}", obj));
+    LlvmValue::NULL
 }
 
 extern "C" fn rt_object_keys(ctx_ptr: *mut KriaContext, object: LlvmValue) -> LlvmValue {
     let ctx = unsafe { &mut *ctx_ptr };
-    let obj = ctx.to_value(object);
-    let keys = match &obj {
-        Value::Object(o) => o
-            .fields
-            .borrow()
-            .keys()
-            .map(|k| Value::String(StringValue::from(k.as_ref())))
-            .collect(),
-        _ => Vec::new(),
+    let keys = if object.tag == TAG_HEAP {
+        match ctx.heap_objects.get(object.payload as usize) {
+            Some(Value::Object(o)) => o
+                .fields
+                .borrow()
+                .keys()
+                .map(|k| Value::String(StringValue::from(k.as_ref())))
+                .collect(),
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
     };
-    let data = ArrayData {
-        mutable: true,
-        elements: ArrayElements::Mutable(RefCell::new(keys)),
-    };
-    ctx.from_value(Value::Array(Rc::new(data)))
+    ctx.from_value(Value::Array(Rc::new(ArrayData::new_mutable_keys(keys))))
 }
 
 extern "C" fn rt_object_del(

@@ -123,8 +123,8 @@ impl<'a> LlvmCompiler<'a> {
     %Value (%Context*, i8**, i32*, %Value*, i32)*,
     %Value (%Context*, %Value, %Value)*,
     void (%Context*, %Value, %Value, %Value*)*,
-    %Value (%Context*, %Value, i8*, i32)*,
-    void (%Context*, %Value, i8*, i32, %Value*)*,
+    %Value (%Context*, %Value, i32, i8*, i32)*,
+    void (%Context*, %Value, i32, i8*, i32, %Value*)*,
     %Value (%Context*, %Value)*,
     void (%Context*, %Value, %Value*)*,
     %Value (%Context*, %Value)*,
@@ -1571,15 +1571,15 @@ ret_true:
                         "  %ps_fn_ptr_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 9\n"
                     ));
                     s.push_str(&format!(
-                        "  %ps_fn_{tmp} = load void (%Context*, %Value, i8*, i32, %Value*)*, void (%Context*, %Value, i8*, i32, %Value*)** %ps_fn_ptr_{tmp}\n"
+                        "  %ps_fn_{tmp} = load void (%Context*, %Value, i32, i8*, i32, %Value*)*, void (%Context*, %Value, i32, i8*, i32, %Value*)** %ps_fn_ptr_{tmp}\n"
                     ));
                     s.push_str(&format!(
                         "  %ps_m_raw_{tmp} = getelementptr inbounds [{} x i8], [{} x i8]* @kria_str_{}, i32 0, i32 0\n",
                         len, len, str_idx
                     ));
                     s.push_str(&format!(
-                        "  call void %ps_fn_{tmp}(%Context* %ctx, %Value %ps_o_{tmp}, i8* %ps_m_raw_{tmp}, i32 {}, %Value* %reg_{})\n",
-                        len, value.0
+                        "  call void %ps_fn_{tmp}(%Context* %ctx, %Value %ps_o_{tmp}, i32 {}, i8* %ps_m_raw_{tmp}, i32 {}, %Value* %reg_{})\n",
+                        tmp, len, value.0
                     ));
                 }
                 SsaInstruction::ArrayLen { dst, object } => {

@@ -84,42 +84,88 @@ impl std::fmt::Display for StringValue {
 
 #[derive(Debug, Clone)]
 pub enum ArrayElements {
-    Mutable(RefCell<Vec<Value>>),
+    Mutable(Vec<Value>),
+    Ints(Vec<i64>),
     Immutable(Vec<Value>),
 }
 
 #[derive(Debug, Clone)]
 pub struct ArrayData {
     pub mutable: bool,
-    pub elements: ArrayElements,
+    pub elements: RefCell<ArrayElements>,
 }
 
 impl ArrayData {
     #[inline]
+    pub(crate) fn from_values(values: Vec<Value>, mutable: bool) -> Self {
+        let elements = if !mutable {
+            ArrayElements::Immutable(values)
+        } else if values.iter().all(|v| matches!(v, Value::Number(_))) {
+            let ints = values
+                .into_iter()
+                .map(|v| match v {
+                    Value::Number(n) => n,
+                    _ => unreachable!(),
+                })
+                .collect();
+            ArrayElements::Ints(ints)
+        } else {
+            ArrayElements::Mutable(values)
+        };
+        Self {
+            mutable,
+            elements: RefCell::new(elements),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn new_mutable_keys(keys: Vec<Value>) -> Self {
+        Self {
+            mutable: true,
+            elements: RefCell::new(ArrayElements::Mutable(keys)),
+        }
+    }
+
+    #[inline]
     pub(crate) fn len(&self) -> usize {
-        match &self.elements {
-            ArrayElements::Mutable(c) => c.borrow().len(),
+        match &*self.elements.borrow() {
+            ArrayElements::Mutable(v) => v.len(),
+            ArrayElements::Ints(v) => v.len(),
             ArrayElements::Immutable(v) => v.len(),
         }
     }
 
     #[inline]
     pub(crate) fn get_cloned(&self, idx: usize) -> Option<Value> {
-        match &self.elements {
-            ArrayElements::Mutable(c) => c.borrow().get(idx).cloned(),
+        match &*self.elements.borrow() {
+            ArrayElements::Mutable(v) => v.get(idx).cloned(),
+            ArrayElements::Ints(v) => v.get(idx).copied().map(Value::Number),
             ArrayElements::Immutable(v) => v.get(idx).cloned(),
         }
     }
 
     #[inline]
     pub(crate) fn set_at(&self, idx: usize, value: Value) -> Result<(), String> {
-        match &self.elements {
-            ArrayElements::Mutable(c) => {
-                let mut elems = c.borrow_mut();
-                if idx >= elems.len() {
+        let mut elems = self.elements.borrow_mut();
+        match &mut *elems {
+            ArrayElements::Mutable(v) => {
+                if idx >= v.len() {
                     return Err(format!("Array index {} out of bounds", idx));
                 }
-                elems[idx] = value;
+                v[idx] = value;
+                Ok(())
+            }
+            ArrayElements::Ints(v) => {
+                if idx >= v.len() {
+                    return Err(format!("Array index {} out of bounds", idx));
+                }
+                if let Value::Number(n) = value {
+                    v[idx] = n;
+                    return Ok(());
+                }
+                let mut promoted: Vec<Value> = v.iter().copied().map(Value::Number).collect();
+                promoted[idx] = value;
+                *elems = ArrayElements::Mutable(promoted);
                 Ok(())
             }
             ArrayElements::Immutable(_) => Err("Cannot modify immutable array".to_string()),
@@ -128,9 +174,37 @@ impl ArrayData {
 
     #[inline]
     pub(crate) fn push(&self, value: Value) -> Result<(), String> {
-        match &self.elements {
-            ArrayElements::Mutable(c) => {
-                c.borrow_mut().push(value);
+        let mut elems = self.elements.borrow_mut();
+        match &mut *elems {
+            ArrayElements::Mutable(v) => {
+                v.push(value);
+                Ok(())
+            }
+            ArrayElements::Ints(v) => {
+                if let Value::Number(n) = value {
+                    v.push(n);
+                    return Ok(());
+                }
+                let mut promoted: Vec<Value> = Vec::with_capacity(v.len() + 1);
+                promoted.extend(v.iter().copied().map(Value::Number));
+                promoted.push(value);
+                *elems = ArrayElements::Mutable(promoted);
+                Ok(())
+            }
+            ArrayElements::Immutable(_) => Err("Cannot push to immutable array".to_string()),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push_int(&self, value: i64) -> Result<(), String> {
+        let mut elems = self.elements.borrow_mut();
+        match &mut *elems {
+            ArrayElements::Ints(v) => {
+                v.push(value);
+                Ok(())
+            }
+            ArrayElements::Mutable(v) => {
+                v.push(Value::Number(value));
                 Ok(())
             }
             ArrayElements::Immutable(_) => Err("Cannot push to immutable array".to_string()),
@@ -139,14 +213,15 @@ impl ArrayData {
 
     #[inline]
     pub(crate) fn pop(&self) -> Result<Value, String> {
-        match &self.elements {
-            ArrayElements::Mutable(c) => {
-                let mut elems = c.borrow_mut();
-                if elems.is_empty() {
-                    return Err("Cannot pop from empty array".to_string());
-                }
-                Ok(elems.pop().unwrap())
-            }
+        let mut elems = self.elements.borrow_mut();
+        match &mut *elems {
+            ArrayElements::Mutable(v) => v
+                .pop()
+                .ok_or_else(|| "Cannot pop from empty array".to_string()),
+            ArrayElements::Ints(v) => v
+                .pop()
+                .map(Value::Number)
+                .ok_or_else(|| "Cannot pop from empty array".to_string()),
             ArrayElements::Immutable(_) => Err("Cannot pop from immutable array".to_string()),
         }
     }
@@ -1267,14 +1342,7 @@ impl RegisterVM {
                             .iter()
                             .map(|element| self.frames[frame_base + element.0 as usize].clone())
                             .collect();
-                        let data = ArrayData {
-                            mutable: *mutable,
-                            elements: if *mutable {
-                                ArrayElements::Mutable(RefCell::new(values))
-                            } else {
-                                ArrayElements::Immutable(values)
-                            },
-                        };
+                        let data = ArrayData::from_values(values, *mutable);
                         self.frames[frame_base + dst.0 as usize] = Value::Array(Rc::new(data));
                     }
                     SsaInstruction::BuildObject { dst, fields } => {
@@ -1443,10 +1511,7 @@ impl RegisterVM {
                             _ => Vec::new(),
                         };
                         self.frames[frame_base + dst.0 as usize] =
-                            Value::Array(Rc::new(ArrayData {
-                                mutable: true,
-                                elements: ArrayElements::Mutable(RefCell::new(keys)),
-                            }));
+                            Value::Array(Rc::new(ArrayData::new_mutable_keys(keys)));
                     }
                     SsaInstruction::ObjectDelete { object, member } => {
                         if let Value::Object(object) = &self.frames[frame_base + object.0 as usize]
@@ -2336,15 +2401,9 @@ impl VM {
                     }
                     self.stack.truncate(self.stack.len() - count);
 
-                    let storage = if mutable {
-                        ArrayElements::Mutable(RefCell::new(elements))
-                    } else {
-                        ArrayElements::Immutable(elements)
-                    };
-                    self.stack.push(Value::Array(Rc::new(ArrayData {
-                        mutable,
-                        elements: storage,
-                    })));
+                    self.stack.push(Value::Array(Rc::new(ArrayData::from_values(
+                        elements, mutable,
+                    ))));
                 }
                 OP_INDEX_GET => {
                     let (container, index_val) = self.pop2()?;
@@ -2520,16 +2579,14 @@ impl VM {
                                 .keys()
                                 .map(|k| Value::String(StringValue::from(Arc::clone(k))))
                                 .collect();
-                            self.stack.push(Value::Array(Rc::new(ArrayData {
-                                mutable: true,
-                                elements: ArrayElements::Mutable(RefCell::new(keys)),
-                            })));
+                            self.stack
+                                .push(Value::Array(Rc::new(ArrayData::new_mutable_keys(keys))));
                         }
                         Value::Null => {
-                            self.stack.push(Value::Array(Rc::new(ArrayData {
-                                mutable: true,
-                                elements: ArrayElements::Mutable(RefCell::new(Vec::new())),
-                            })));
+                            self.stack.push(Value::Array(Rc::new(ArrayData::from_values(
+                                Vec::new(),
+                                true,
+                            ))));
                         }
                         other => {
                             return Err(format!("Expected object for keys(), found {:?}", other));
