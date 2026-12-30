@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Equivalent Register VM, JIT, Node.js, and Python workloads. All sizes are iteration counts.",
+  "description": "Equivalent Register VM, JIT, Node.js, Python, Java, and Lua workloads. All sizes are iteration counts.",
   "workloads": [
     {
       "id": "arithmetic",
@@ -55,6 +55,66 @@
       "category": "strings",
       "description": "Repeated single-character concatenation; report loop count after concatenation.",
       "sizes": { "small": 8000, "large": 20000 }
+    },
+    {
+      "id": "math-trig",
+      "category": "math",
+      "description": "Trigonometric and hypot calls (sin, cos, atan2, hypot) in a loop.",
+      "sizes": { "small": 50000, "large": 200000 }
+    },
+    {
+      "id": "math-exp-log",
+      "category": "math",
+      "description": "Exponential, root, power, and logarithmic functions in a loop.",
+      "sizes": { "small": 50000, "large": 200000 }
+    },
+    {
+      "id": "math-rounding-utils",
+      "category": "math",
+      "description": "Rounding, sign, clamp, and lerp operations in a loop.",
+      "sizes": { "small": 50000, "large": 200000 }
+    },
+    {
+      "id": "modulo-branch",
+      "category": "math",
+      "description": "FizzBuzz-style divisibility checks using the modulo (%) operator.",
+      "sizes": { "small": 500000, "large": 2000000 }
+    },
+    {
+      "id": "vec2-physics",
+      "category": "math",
+      "description": "Simple 2D particle update step using hypot, clamp, and lerp.",
+      "sizes": { "small": 50000, "large": 200000 }
+    },
+    {
+      "id": "string-split-join",
+      "category": "strings",
+      "description": "Split CSV string, trim and lowercase items, then join them back.",
+      "sizes": { "small": 1000, "large": 4000 }
+    },
+    {
+      "id": "string-search-count",
+      "category": "strings",
+      "description": "Repeated contains, starts_with, ends_with, index_of, last_index_of, and count.",
+      "sizes": { "small": 2000, "large": 8000 }
+    },
+    {
+      "id": "string-replace",
+      "category": "strings",
+      "description": "Repeated replace and replace_first operations on a sentence.",
+      "sizes": { "small": 2000, "large": 8000 }
+    },
+    {
+      "id": "string-utf8-slice",
+      "category": "strings",
+      "description": "UTF-8 character length, slicing, and splitting into characters.",
+      "sizes": { "small": 2000, "large": 8000 }
+    },
+    {
+      "id": "string-repeat-build",
+      "category": "strings",
+      "description": "Build repeated patterns and count substring occurrences.",
+      "sizes": { "small": 500, "large": 2000 }
     }
   ]
 }

@@ -146,6 +146,30 @@ impl<'a> LlvmCompiler<'a> {
     %Value (%Context*, i8, %Value)*
 }
 
+declare double @llvm.sqrt.f64(double)
+declare double @llvm.sin.f64(double)
+declare double @llvm.cos.f64(double)
+declare double @llvm.exp.f64(double)
+declare double @llvm.log.f64(double)
+declare double @llvm.log2.f64(double)
+declare double @llvm.log10.f64(double)
+declare double @llvm.floor.f64(double)
+declare double @llvm.ceil.f64(double)
+declare double @llvm.round.f64(double)
+declare double @llvm.trunc.f64(double)
+declare double @llvm.fabs.f64(double)
+declare double @llvm.pow.f64(double, double)
+declare double @cbrt(double)
+declare double @tan(double)
+declare double @asin(double)
+declare double @acos(double)
+declare double @atan(double)
+declare double @sinh(double)
+declare double @cosh(double)
+declare double @tanh(double)
+declare double @atan2(double, double)
+declare double @hypot(double, double)
+
 define private i1 @kria_is_truthy(%Value %val) {
 entry:
     %tag = extractvalue %Value %val, 0
@@ -445,6 +469,300 @@ ret_true:
             previous_was_musttail = is_musttail;
         }
         out
+    }
+
+    fn emit_ksl_math_fast_path(
+        &mut self,
+        dst: crate::register::ValueId,
+        op: u16,
+        args: &[crate::register::ValueId],
+        max_call_args: usize,
+    ) -> Option<String> {
+        use crate::ksl::math::op as mop;
+        let tmp = self.fresh_id();
+        let math_mod = crate::ksl::KslModule::Math as u16;
+        let mut s = String::new();
+
+        // Constants -> direct immediate float %Value
+        let const_val = match op {
+            mop::PI => Some(std::f64::consts::PI),
+            mop::E => Some(std::f64::consts::E),
+            mop::TAU => Some(std::f64::consts::TAU),
+            _ => None,
+        };
+        if let Some(c) = const_val {
+            let bits = c.to_bits() as i64;
+            s.push_str(&format!(
+                "  store %Value {{ i64 2, i64 {} }}, %Value* %reg_{}\n",
+                bits, dst.0
+            ));
+            return Some(s);
+        }
+
+        let emit_slow_fallback = |buf: &mut String, loaded_args: &[String]| {
+            buf.push_str(&format!("km_slow_{tmp}:\n"));
+            for (ai, name) in loaded_args.iter().enumerate() {
+                buf.push_str(&format!(
+                    "  %km_sl_{tmp}_{ai} = getelementptr [{} x %Value], [{} x %Value]* %call_args_buf, i32 0, i32 {ai}\n",
+                    max_call_args, max_call_args
+                ));
+                buf.push_str(&format!(
+                    "  store %Value {name}, %Value* %km_sl_{tmp}_{ai}\n"
+                ));
+            }
+            buf.push_str(&format!(
+                "  %km_ap_{tmp} = getelementptr [{} x %Value], [{} x %Value]* %call_args_buf, i32 0, i32 0\n",
+                max_call_args, max_call_args
+            ));
+            buf.push_str(&format!(
+                "  %km_fp_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 20\n"
+            ));
+            buf.push_str(&format!(
+                "  %km_fn_{tmp} = load %Value (%Context*, i16, i16, %Value*, i32)*, %Value (%Context*, i16, i16, %Value*, i32)** %km_fp_{tmp}\n"
+            ));
+            buf.push_str(&format!(
+                "  %km_sr_{tmp} = call %Value %km_fn_{tmp}(%Context* %ctx, i16 {math_mod}, i16 {op}, %Value* %km_ap_{tmp}, i32 {})\n",
+                loaded_args.len()
+            ));
+            buf.push_str(&format!(
+                "  store %Value %km_sr_{tmp}, %Value* %reg_{}\n",
+                dst.0
+            ));
+            buf.push_str(&format!("  br label %km_cont_{tmp}\n\nkm_cont_{tmp}:\n"));
+        };
+
+        // 1-arg functions
+        if args.len() == 1 {
+            // Preserve integer type for abs/floor/ceil/round/trunc by only fast-pathing TAG_FLOAT
+            let float_only_sym = match op {
+                mop::ABS => Some("@llvm.fabs.f64"),
+                mop::FLOOR => Some("@llvm.floor.f64"),
+                mop::CEIL => Some("@llvm.ceil.f64"),
+                mop::ROUND => Some("@llvm.round.f64"),
+                mop::TRUNC => Some("@llvm.trunc.f64"),
+                _ => None,
+            };
+            if let Some(sym) = float_only_sym {
+                let a0 = format!("%km_a0_{tmp}");
+                s.push_str(&format!("  {a0} = load %Value, %Value* %reg_{}\n", args[0].0));
+                s.push_str(&format!("  %km_t0_{tmp} = extractvalue %Value {a0}, 0\n"));
+                s.push_str(&format!("  %km_p0_{tmp} = extractvalue %Value {a0}, 1\n"));
+                s.push_str(&format!("  %km_isf_{tmp} = icmp eq i64 %km_t0_{tmp}, 2\n"));
+                s.push_str(&format!("  br i1 %km_isf_{tmp}, label %km_fast_{tmp}, label %km_slow_{tmp}\n"));
+                s.push_str(&format!("km_fast_{tmp}:\n"));
+                s.push_str(&format!("  %km_f0_{tmp} = bitcast i64 %km_p0_{tmp} to double\n"));
+                s.push_str(&format!("  %km_fr_{tmp} = call double {sym}(double %km_f0_{tmp})\n"));
+                s.push_str(&format!("  %km_rb_{tmp} = bitcast double %km_fr_{tmp} to i64\n"));
+                s.push_str(&format!("  %km_rv_{tmp} = insertvalue %Value {{ i64 2, i64 0 }}, i64 %km_rb_{tmp}, 1\n"));
+                s.push_str(&format!("  store %Value %km_rv_{tmp}, %Value* %reg_{}\n", dst.0));
+                s.push_str(&format!("  br label %km_cont_{tmp}\n"));
+                emit_slow_fallback(&mut s, &[a0]);
+                return Some(s);
+            }
+
+            let unary_spec = match op {
+                mop::SQRT => Some(("@llvm.sqrt.f64", 1)),
+                mop::CBRT => Some(("@cbrt", 0)),
+                mop::EXP => Some(("@llvm.exp.f64", 0)),
+                mop::LOG => Some(("@llvm.log.f64", 2)),
+                mop::LOG2 => Some(("@llvm.log2.f64", 2)),
+                mop::LOG10 => Some(("@llvm.log10.f64", 2)),
+                mop::SIN => Some(("@llvm.sin.f64", 0)),
+                mop::COS => Some(("@llvm.cos.f64", 0)),
+                mop::TAN => Some(("@tan", 0)),
+                mop::ASIN => Some(("@asin", 3)),
+                mop::ACOS => Some(("@acos", 3)),
+                mop::ATAN => Some(("@atan", 0)),
+                mop::SINH => Some(("@sinh", 0)),
+                mop::COSH => Some(("@cosh", 0)),
+                mop::TANH => Some(("@tanh", 0)),
+                _ => None,
+            };
+            if let Some((sym, guard_kind)) = unary_spec {
+                let a0 = format!("%km_a0_{tmp}");
+                s.push_str(&format!("  {a0} = load %Value, %Value* %reg_{}\n", args[0].0));
+                s.push_str(&format!("  %km_t0_{tmp} = extractvalue %Value {a0}, 0\n"));
+                s.push_str(&format!("  %km_p0_{tmp} = extractvalue %Value {a0}, 1\n"));
+                s.push_str(&format!("  %km_is_f_{tmp} = icmp eq i64 %km_t0_{tmp}, 2\n"));
+                s.push_str(&format!("  %km_is_i_{tmp} = icmp eq i64 %km_t0_{tmp}, 1\n"));
+                s.push_str(&format!("  %km_is_n_{tmp} = or i1 %km_is_f_{tmp}, %km_is_i_{tmp}\n"));
+                s.push_str(&format!("  br i1 %km_is_n_{tmp}, label %km_cast_{tmp}, label %km_slow_{tmp}\n"));
+                s.push_str(&format!("km_cast_{tmp}:\n"));
+                s.push_str(&format!("  %km_ff_{tmp} = bitcast i64 %km_p0_{tmp} to double\n"));
+                s.push_str(&format!("  %km_fi_{tmp} = sitofp i64 %km_p0_{tmp} to double\n"));
+                s.push_str(&format!("  %km_x_{tmp} = select i1 %km_is_f_{tmp}, double %km_ff_{tmp}, double %km_fi_{tmp}\n"));
+                match guard_kind {
+                    1 => {
+                        // sqrt: x >= 0.0
+                        s.push_str(&format!("  %km_ok_{tmp} = fcmp oge double %km_x_{tmp}, 0.0\n"));
+                        s.push_str(&format!("  br i1 %km_ok_{tmp}, label %km_fast_{tmp}, label %km_slow_{tmp}\n"));
+                    }
+                    2 => {
+                        // log/log2/log10: x > 0.0
+                        s.push_str(&format!("  %km_ok_{tmp} = fcmp ogt double %km_x_{tmp}, 0.0\n"));
+                        s.push_str(&format!("  br i1 %km_ok_{tmp}, label %km_fast_{tmp}, label %km_slow_{tmp}\n"));
+                    }
+                    3 => {
+                        // asin/acos: -1.0 <= x <= 1.0
+                        s.push_str(&format!("  %km_lo_{tmp} = fcmp oge double %km_x_{tmp}, -1.0\n"));
+                        s.push_str(&format!("  %km_hi_{tmp} = fcmp ole double %km_x_{tmp}, 1.0\n"));
+                        s.push_str(&format!("  %km_ok_{tmp} = and i1 %km_lo_{tmp}, %km_hi_{tmp}\n"));
+                        s.push_str(&format!("  br i1 %km_ok_{tmp}, label %km_fast_{tmp}, label %km_slow_{tmp}\n"));
+                    }
+                    _ => {
+                        s.push_str(&format!("  br label %km_fast_{tmp}\n"));
+                    }
+                }
+                s.push_str(&format!("km_fast_{tmp}:\n"));
+                s.push_str(&format!("  %km_fr_{tmp} = call double {sym}(double %km_x_{tmp})\n"));
+                s.push_str(&format!("  %km_rb_{tmp} = bitcast double %km_fr_{tmp} to i64\n"));
+                s.push_str(&format!("  %km_rv_{tmp} = insertvalue %Value {{ i64 2, i64 0 }}, i64 %km_rb_{tmp}, 1\n"));
+                s.push_str(&format!("  store %Value %km_rv_{tmp}, %Value* %reg_{}\n", dst.0));
+                s.push_str(&format!("  br label %km_cont_{tmp}\n"));
+                emit_slow_fallback(&mut s, &[a0]);
+                return Some(s);
+            }
+
+            if op == mop::SIGN {
+                let a0 = format!("%km_a0_{tmp}");
+                s.push_str(&format!("  {a0} = load %Value, %Value* %reg_{}\n", args[0].0));
+                s.push_str(&format!("  %km_t0_{tmp} = extractvalue %Value {a0}, 0\n"));
+                s.push_str(&format!("  %km_p0_{tmp} = extractvalue %Value {a0}, 1\n"));
+                s.push_str(&format!("  %km_is_f_{tmp} = icmp eq i64 %km_t0_{tmp}, 2\n"));
+                s.push_str(&format!("  br i1 %km_is_f_{tmp}, label %km_fchk_{tmp}, label %km_slow_{tmp}\n"));
+                s.push_str(&format!("km_fchk_{tmp}:\n"));
+                s.push_str(&format!("  %km_x_{tmp} = bitcast i64 %km_p0_{tmp} to double\n"));
+                s.push_str(&format!("  %km_nan_{tmp} = fcmp uno double %km_x_{tmp}, %km_x_{tmp}\n"));
+                s.push_str(&format!("  br i1 %km_nan_{tmp}, label %km_slow_{tmp}, label %km_fast_{tmp}\n"));
+                s.push_str(&format!("km_fast_{tmp}:\n"));
+                s.push_str(&format!("  %km_gt_{tmp} = fcmp ogt double %km_x_{tmp}, 0.0\n"));
+                s.push_str(&format!("  %km_lt_{tmp} = fcmp olt double %km_x_{tmp}, 0.0\n"));
+                s.push_str(&format!("  %km_s1_{tmp} = select i1 %km_gt_{tmp}, i64 1, i64 0\n"));
+                s.push_str(&format!("  %km_s2_{tmp} = select i1 %km_lt_{tmp}, i64 -1, i64 %km_s1_{tmp}\n"));
+                s.push_str(&format!("  %km_rv_{tmp} = insertvalue %Value {{ i64 1, i64 0 }}, i64 %km_s2_{tmp}, 1\n"));
+                s.push_str(&format!("  store %Value %km_rv_{tmp}, %Value* %reg_{}\n", dst.0));
+                s.push_str(&format!("  br label %km_cont_{tmp}\n"));
+                emit_slow_fallback(&mut s, &[a0]);
+                return Some(s);
+            }
+        }
+
+        // 2-arg functions: pow, atan2, hypot
+        if args.len() == 2 {
+            let sym = match op {
+                mop::POW => Some("@llvm.pow.f64"),
+                mop::ATAN2 => Some("@atan2"),
+                mop::HYPOT => Some("@hypot"),
+                _ => None,
+            };
+            if let Some(sym) = sym {
+                let a0 = format!("%km_a0_{tmp}");
+                let a1 = format!("%km_a1_{tmp}");
+                s.push_str(&format!("  {a0} = load %Value, %Value* %reg_{}\n", args[0].0));
+                s.push_str(&format!("  {a1} = load %Value, %Value* %reg_{}\n", args[1].0));
+                s.push_str(&format!("  %km_t0_{tmp} = extractvalue %Value {a0}, 0\n"));
+                s.push_str(&format!("  %km_p0_{tmp} = extractvalue %Value {a0}, 1\n"));
+                s.push_str(&format!("  %km_t1_{tmp} = extractvalue %Value {a1}, 0\n"));
+                s.push_str(&format!("  %km_p1_{tmp} = extractvalue %Value {a1}, 1\n"));
+                s.push_str(&format!("  %km_f0_{tmp} = icmp eq i64 %km_t0_{tmp}, 2\n"));
+                s.push_str(&format!("  %km_i0_{tmp} = icmp eq i64 %km_t0_{tmp}, 1\n"));
+                s.push_str(&format!("  %km_n0_{tmp} = or i1 %km_f0_{tmp}, %km_i0_{tmp}\n"));
+                s.push_str(&format!("  %km_f1_{tmp} = icmp eq i64 %km_t1_{tmp}, 2\n"));
+                s.push_str(&format!("  %km_i1_{tmp} = icmp eq i64 %km_t1_{tmp}, 1\n"));
+                s.push_str(&format!("  %km_n1_{tmp} = or i1 %km_f1_{tmp}, %km_i1_{tmp}\n"));
+                s.push_str(&format!("  %km_ok_{tmp} = and i1 %km_n0_{tmp}, %km_n1_{tmp}\n"));
+                s.push_str(&format!("  br i1 %km_ok_{tmp}, label %km_fast_{tmp}, label %km_slow_{tmp}\n"));
+                s.push_str(&format!("km_fast_{tmp}:\n"));
+                s.push_str(&format!("  %km_x0f_{tmp} = bitcast i64 %km_p0_{tmp} to double\n"));
+                s.push_str(&format!("  %km_x0i_{tmp} = sitofp i64 %km_p0_{tmp} to double\n"));
+                s.push_str(&format!("  %km_x0_{tmp} = select i1 %km_f0_{tmp}, double %km_x0f_{tmp}, double %km_x0i_{tmp}\n"));
+                s.push_str(&format!("  %km_x1f_{tmp} = bitcast i64 %km_p1_{tmp} to double\n"));
+                s.push_str(&format!("  %km_x1i_{tmp} = sitofp i64 %km_p1_{tmp} to double\n"));
+                s.push_str(&format!("  %km_x1_{tmp} = select i1 %km_f1_{tmp}, double %km_x1f_{tmp}, double %km_x1i_{tmp}\n"));
+                s.push_str(&format!("  %km_fr_{tmp} = call double {sym}(double %km_x0_{tmp}, double %km_x1_{tmp})\n"));
+                s.push_str(&format!("  %km_rb_{tmp} = bitcast double %km_fr_{tmp} to i64\n"));
+                s.push_str(&format!("  %km_rv_{tmp} = insertvalue %Value {{ i64 2, i64 0 }}, i64 %km_rb_{tmp}, 1\n"));
+                s.push_str(&format!("  store %Value %km_rv_{tmp}, %Value* %reg_{}\n", dst.0));
+                s.push_str(&format!("  br label %km_cont_{tmp}\n"));
+                emit_slow_fallback(&mut s, &[a0, a1]);
+                return Some(s);
+            }
+        }
+
+        // 3-arg functions: clamp (all float, lo <= hi), lerp (all numeric)
+        if args.len() == 3 && op == mop::CLAMP {
+            let a0 = format!("%km_a0_{tmp}");
+            let a1 = format!("%km_a1_{tmp}");
+            let a2 = format!("%km_a2_{tmp}");
+            s.push_str(&format!("  {a0} = load %Value, %Value* %reg_{}\n", args[0].0));
+            s.push_str(&format!("  {a1} = load %Value, %Value* %reg_{}\n", args[1].0));
+            s.push_str(&format!("  {a2} = load %Value, %Value* %reg_{}\n", args[2].0));
+            s.push_str(&format!("  %km_t0_{tmp} = extractvalue %Value {a0}, 0\n"));
+            s.push_str(&format!("  %km_t1_{tmp} = extractvalue %Value {a1}, 0\n"));
+            s.push_str(&format!("  %km_t2_{tmp} = extractvalue %Value {a2}, 0\n"));
+            s.push_str(&format!("  %km_f0_{tmp} = icmp eq i64 %km_t0_{tmp}, 2\n"));
+            s.push_str(&format!("  %km_f1_{tmp} = icmp eq i64 %km_t1_{tmp}, 2\n"));
+            s.push_str(&format!("  %km_f2_{tmp} = icmp eq i64 %km_t2_{tmp}, 2\n"));
+            s.push_str(&format!("  %km_f01_{tmp} = and i1 %km_f0_{tmp}, %km_f1_{tmp}\n"));
+            s.push_str(&format!("  %km_allf_{tmp} = and i1 %km_f01_{tmp}, %km_f2_{tmp}\n"));
+            s.push_str(&format!("  br i1 %km_allf_{tmp}, label %km_chk_{tmp}, label %km_slow_{tmp}\n"));
+            s.push_str(&format!("km_chk_{tmp}:\n"));
+            s.push_str(&format!("  %km_p0_{tmp} = extractvalue %Value {a0}, 1\n"));
+            s.push_str(&format!("  %km_p1_{tmp} = extractvalue %Value {a1}, 1\n"));
+            s.push_str(&format!("  %km_p2_{tmp} = extractvalue %Value {a2}, 1\n"));
+            s.push_str(&format!("  %km_x_{tmp} = bitcast i64 %km_p0_{tmp} to double\n"));
+            s.push_str(&format!("  %km_lo_{tmp} = bitcast i64 %km_p1_{tmp} to double\n"));
+            s.push_str(&format!("  %km_hi_{tmp} = bitcast i64 %km_p2_{tmp} to double\n"));
+            s.push_str(&format!("  %km_ok_{tmp} = fcmp ole double %km_lo_{tmp}, %km_hi_{tmp}\n"));
+            s.push_str(&format!("  br i1 %km_ok_{tmp}, label %km_fast_{tmp}, label %km_slow_{tmp}\n"));
+            s.push_str(&format!("km_fast_{tmp}:\n"));
+            s.push_str(&format!("  %km_lt_{tmp} = fcmp olt double %km_x_{tmp}, %km_lo_{tmp}\n"));
+            s.push_str(&format!("  %km_c1_{tmp} = select i1 %km_lt_{tmp}, double %km_lo_{tmp}, double %km_x_{tmp}\n"));
+            s.push_str(&format!("  %km_gt_{tmp} = fcmp ogt double %km_c1_{tmp}, %km_hi_{tmp}\n"));
+            s.push_str(&format!("  %km_fr_{tmp} = select i1 %km_gt_{tmp}, double %km_hi_{tmp}, double %km_c1_{tmp}\n"));
+            s.push_str(&format!("  %km_rb_{tmp} = bitcast double %km_fr_{tmp} to i64\n"));
+            s.push_str(&format!("  %km_rv_{tmp} = insertvalue %Value {{ i64 2, i64 0 }}, i64 %km_rb_{tmp}, 1\n"));
+            s.push_str(&format!("  store %Value %km_rv_{tmp}, %Value* %reg_{}\n", dst.0));
+            s.push_str(&format!("  br label %km_cont_{tmp}\n"));
+            emit_slow_fallback(&mut s, &[a0, a1, a2]);
+            return Some(s);
+        }
+
+        if args.len() == 3 && op == mop::LERP {
+            let a0 = format!("%km_a0_{tmp}");
+            let a1 = format!("%km_a1_{tmp}");
+            let a2 = format!("%km_a2_{tmp}");
+            s.push_str(&format!("  {a0} = load %Value, %Value* %reg_{}\n", args[0].0));
+            s.push_str(&format!("  {a1} = load %Value, %Value* %reg_{}\n", args[1].0));
+            s.push_str(&format!("  {a2} = load %Value, %Value* %reg_{}\n", args[2].0));
+            s.push_str(&format!("  %km_t0_{tmp} = extractvalue %Value {a0}, 0\n"));
+            s.push_str(&format!("  %km_t1_{tmp} = extractvalue %Value {a1}, 0\n"));
+            s.push_str(&format!("  %km_t2_{tmp} = extractvalue %Value {a2}, 0\n"));
+            s.push_str(&format!("  %km_f0_{tmp} = icmp eq i64 %km_t0_{tmp}, 2\n"));
+            s.push_str(&format!("  %km_f1_{tmp} = icmp eq i64 %km_t1_{tmp}, 2\n"));
+            s.push_str(&format!("  %km_f2_{tmp} = icmp eq i64 %km_t2_{tmp}, 2\n"));
+            s.push_str(&format!("  %km_f01_{tmp} = and i1 %km_f0_{tmp}, %km_f1_{tmp}\n"));
+            s.push_str(&format!("  %km_allf_{tmp} = and i1 %km_f01_{tmp}, %km_f2_{tmp}\n"));
+            s.push_str(&format!("  br i1 %km_allf_{tmp}, label %km_fast_{tmp}, label %km_slow_{tmp}\n"));
+            s.push_str(&format!("km_fast_{tmp}:\n"));
+            s.push_str(&format!("  %km_p0_{tmp} = extractvalue %Value {a0}, 1\n"));
+            s.push_str(&format!("  %km_p1_{tmp} = extractvalue %Value {a1}, 1\n"));
+            s.push_str(&format!("  %km_p2_{tmp} = extractvalue %Value {a2}, 1\n"));
+            s.push_str(&format!("  %km_a_{tmp} = bitcast i64 %km_p0_{tmp} to double\n"));
+            s.push_str(&format!("  %km_b_{tmp} = bitcast i64 %km_p1_{tmp} to double\n"));
+            s.push_str(&format!("  %km_t_{tmp} = bitcast i64 %km_p2_{tmp} to double\n"));
+            s.push_str(&format!("  %km_diff_{tmp} = fsub double %km_b_{tmp}, %km_a_{tmp}\n"));
+            s.push_str(&format!("  %km_mul_{tmp} = fmul double %km_diff_{tmp}, %km_t_{tmp}\n"));
+            s.push_str(&format!("  %km_fr_{tmp} = fadd double %km_a_{tmp}, %km_mul_{tmp}\n"));
+            s.push_str(&format!("  %km_rb_{tmp} = bitcast double %km_fr_{tmp} to i64\n"));
+            s.push_str(&format!("  %km_rv_{tmp} = insertvalue %Value {{ i64 2, i64 0 }}, i64 %km_rb_{tmp}, 1\n"));
+            s.push_str(&format!("  store %Value %km_rv_{tmp}, %Value* %reg_{}\n", dst.0));
+            s.push_str(&format!("  br label %km_cont_{tmp}\n"));
+            emit_slow_fallback(&mut s, &[a0, a1, a2]);
+            return Some(s);
+        }
+
+        None
     }
 
     fn emit_sdiv_guard(
@@ -1843,41 +2161,50 @@ ret_true:
                     op,
                     args,
                 } => {
-                    let tmp = self.fresh_id();
-                    for (ai, arg) in args.iter().enumerate() {
+                    let inline_ir = if *module == crate::ksl::KslModule::Math as u16 {
+                        self.emit_ksl_math_fast_path(*dst, *op, args, bufs.max_call_args)
+                    } else {
+                        None
+                    };
+                    if let Some(ir) = inline_ir {
+                        s.push_str(&ir);
+                    } else {
+                        let tmp = self.fresh_id();
+                        for (ai, arg) in args.iter().enumerate() {
+                            s.push_str(&format!(
+                                "  %ksl_a_{}_{} = load %Value, %Value* %reg_{}\n",
+                                tmp, ai, arg.0
+                            ));
+                            s.push_str(&format!(
+                                "  %ksl_sl_{}_{} = getelementptr [{} x %Value], [{} x %Value]* %call_args_buf, i32 0, i32 {}\n",
+                                tmp, ai, bufs.max_call_args, bufs.max_call_args, ai
+                            ));
+                            s.push_str(&format!(
+                                "  store %Value %ksl_a_{}_{}, %Value* %ksl_sl_{}_{}\n",
+                                tmp, ai, tmp, ai
+                            ));
+                        }
                         s.push_str(&format!(
-                            "  %ksl_a_{}_{} = load %Value, %Value* %reg_{}\n",
-                            tmp, ai, arg.0
+                            "  %ksl_args_ptr_{tmp} = getelementptr [{} x %Value], [{} x %Value]* %call_args_buf, i32 0, i32 0\n",
+                            bufs.max_call_args, bufs.max_call_args
                         ));
                         s.push_str(&format!(
-                            "  %ksl_sl_{}_{} = getelementptr [{} x %Value], [{} x %Value]* %call_args_buf, i32 0, i32 {}\n",
-                            tmp, ai, bufs.max_call_args, bufs.max_call_args, ai
+                            "  %ksl_fn_ptr_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 20\n"
                         ));
                         s.push_str(&format!(
-                            "  store %Value %ksl_a_{}_{}, %Value* %ksl_sl_{}_{}\n",
-                            tmp, ai, tmp, ai
+                            "  %ksl_fn_{tmp} = load %Value (%Context*, i16, i16, %Value*, i32)*, %Value (%Context*, i16, i16, %Value*, i32)** %ksl_fn_ptr_{tmp}\n"
+                        ));
+                        s.push_str(&format!(
+                            "  %ksl_res_{tmp} = call %Value %ksl_fn_{tmp}(%Context* %ctx, i16 {}, i16 {}, %Value* %ksl_args_ptr_{tmp}, i32 {})\n",
+                            module,
+                            op,
+                            args.len()
+                        ));
+                        s.push_str(&format!(
+                            "  store %Value %ksl_res_{tmp}, %Value* %reg_{}\n",
+                            dst.0
                         ));
                     }
-                    s.push_str(&format!(
-                        "  %ksl_args_ptr_{tmp} = getelementptr [{} x %Value], [{} x %Value]* %call_args_buf, i32 0, i32 0\n",
-                        bufs.max_call_args, bufs.max_call_args
-                    ));
-                    s.push_str(&format!(
-                        "  %ksl_fn_ptr_{tmp} = getelementptr %Runtime, %Runtime* %rt, i32 0, i32 20\n"
-                    ));
-                    s.push_str(&format!(
-                        "  %ksl_fn_{tmp} = load %Value (%Context*, i16, i16, %Value*, i32)*, %Value (%Context*, i16, i16, %Value*, i32)** %ksl_fn_ptr_{tmp}\n"
-                    ));
-                    s.push_str(&format!(
-                        "  %ksl_res_{tmp} = call %Value %ksl_fn_{tmp}(%Context* %ctx, i16 {}, i16 {}, %Value* %ksl_args_ptr_{tmp}, i32 {})\n",
-                        module,
-                        op,
-                        args.len()
-                    ));
-                    s.push_str(&format!(
-                        "  store %Value %ksl_res_{tmp}, %Value* %reg_{}\n",
-                        dst.0
-                    ));
                 }
                 SsaInstruction::AddGlobal { slot, delta } => {
                     let tmp = self.fresh_id();

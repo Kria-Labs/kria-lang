@@ -1,0 +1,13 @@
+import string from "ksl/string"
+
+set n = {{N}}
+set text = "çğıöşü-merhaba-dünya-ÇĞİÖŞÜ"
+set acc = 0
+set i = 0
+while (i < n) {
+    set s = string.slice(text, 2, 12)
+    set cs = string.chars(s)
+    set acc = acc + text.length + s.length + cs.length
+    set i = i + 1
+}
+print(acc)

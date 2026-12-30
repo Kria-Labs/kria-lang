@@ -1,0 +1,13 @@
+import string from "ksl/string"
+
+set n = {{N}}
+set text = "foo bar foo baz foo qux foo"
+set acc = 0
+set i = 0
+while (i < n) {
+    set a = string.replace(text, "foo", "hello")
+    set b = string.replace_first(a, "hello", "world")
+    set acc = acc + b.length
+    set i = i + 1
+}
+print(acc)

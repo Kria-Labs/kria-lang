@@ -1,0 +1,12 @@
+import string from "ksl/string"
+
+set n = {{N}}
+set acc = 0
+set i = 0
+while (i < n) {
+    set k = i % 7
+    set r = string.repeat("kria-", k)
+    set acc = acc + r.length + string.count(r, "kria")
+    set i = i + 1
+}
+print(acc)

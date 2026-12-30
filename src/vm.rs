@@ -1711,12 +1711,18 @@ impl RegisterVM {
                         op,
                         args: arg_values,
                     } => {
-                        let mut ksl_args = Vec::with_capacity(arg_values.len());
+                        let mut ksl_args = std::mem::take(&mut self.call_args);
+                        ksl_args.clear();
+                        if ksl_args.capacity() < arg_values.len() {
+                            ksl_args.reserve(arg_values.len() - ksl_args.capacity());
+                        }
                         for value in arg_values {
                             ksl_args.push(self.frames[frame_base + value.0 as usize].clone());
                         }
-                        let result = crate::ksl::execute_call(*module, *op, &ksl_args)?;
-                        self.frames[frame_base + dst.0 as usize] = result;
+                        let result = crate::ksl::execute_call(*module, *op, &ksl_args);
+                        ksl_args.clear();
+                        self.call_args = ksl_args;
+                        self.frames[frame_base + dst.0 as usize] = result?;
                     }
                     SsaInstruction::AddGlobal { slot, delta } => {
                         add_delta(self.global_mut(*slot as usize), *delta)?;

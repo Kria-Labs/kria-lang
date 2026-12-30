@@ -1,0 +1,11 @@
+import math from "ksl/math"
+
+set n = {{N}}
+set acc = 0.0
+set i = 0
+while (i < n) {
+    set x = (i % 200) * 0.173 - 15.0
+    set acc = acc + math.abs(x) + math.floor(x) + math.ceil(x) + math.round(x) + math.trunc(x) + math.sign(x) + math.clamp(x, -10.0, 10.0) + math.lerp(0.0, 10.0, 0.25)
+    set i = i + 1
+}
+print(int(math.floor(acc)))

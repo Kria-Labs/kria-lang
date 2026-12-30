@@ -1,0 +1,17 @@
+import string from "ksl/string"
+
+set n = {{N}}
+set csv = "  Alpha, Beta ,gamma, Delta ,epsilon  "
+set acc = 0
+set i = 0
+while (i < n) {
+    set parts = string.split(csv, ",")
+    set cleaned = []
+    for p in parts {
+        push(cleaned, string.lower(string.trim(p)))
+    }
+    set joined = string.join(cleaned, "-")
+    set acc = acc + joined.length
+    set i = i + 1
+}
+print(acc)

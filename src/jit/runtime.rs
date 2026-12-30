@@ -841,12 +841,23 @@ extern "C" fn rt_ksl_call(
     num_args: u32,
 ) -> LlvmValue {
     let ctx = unsafe { &mut *ctx_ptr };
-    let mut args = Vec::with_capacity(num_args as usize);
-    for i in 0..num_args {
-        let raw = unsafe { *args_ptr.add(i as usize) };
-        args.push(ctx.to_value(raw));
-    }
-    match crate::ksl::execute_call(module_id, op_id, &args) {
+    let n = num_args as usize;
+    let res = if n <= 4 {
+        let mut stack_args = [Value::Null, Value::Null, Value::Null, Value::Null];
+        for i in 0..n {
+            let raw = unsafe { *args_ptr.add(i) };
+            stack_args[i] = ctx.to_value(raw);
+        }
+        crate::ksl::execute_call(module_id, op_id, &stack_args[..n])
+    } else {
+        let mut args = Vec::with_capacity(n);
+        for i in 0..n {
+            let raw = unsafe { *args_ptr.add(i) };
+            args.push(ctx.to_value(raw));
+        }
+        crate::ksl::execute_call(module_id, op_id, &args)
+    };
+    match res {
         Ok(value) => ctx.from_value(value),
         Err(err) => {
             ctx.set_error(err);

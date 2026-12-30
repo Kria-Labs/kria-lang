@@ -1,0 +1,16 @@
+set n = {{N}}
+set acc = 0
+set i = 1
+while (i <= n) {
+    if ((i % 15) == 0) {
+        set acc = acc + 3
+    } elseif ((i % 3) == 0) {
+        set acc = acc + 1
+    } elseif ((i % 5) == 0) {
+        set acc = acc + 2
+    } else {
+        set acc = acc + (i % 7)
+    }
+    set i = i + 1
+}
+print(acc)

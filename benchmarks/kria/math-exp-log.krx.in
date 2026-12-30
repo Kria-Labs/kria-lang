@@ -1,0 +1,11 @@
+import math from "ksl/math"
+
+set n = {{N}}
+set acc = 0.0
+set i = 1
+while (i <= n) {
+    set x = (i % 1000) * 0.01 + 1.0
+    set acc = acc + math.sqrt(x) + math.cbrt(x) + math.exp(x * 0.1) + math.log(x) + math.log2(x) + math.log10(x) + math.pow(x, 1.5)
+    set i = i + 1
+}
+print(int(math.floor(acc)))

@@ -1,0 +1,16 @@
+import string from "ksl/string"
+
+set n = {{N}}
+set text = "kria language bench kria runtime kria jit kria vm kria"
+set acc = 0
+set i = 0
+while (i < n) {
+    set acc = acc + string.count(text, "kria")
+    if (string.contains(text, "runtime")) { set acc = acc + 1 }
+    if (string.starts_with(text, "kria")) { set acc = acc + 1 }
+    if (string.ends_with(text, "kria")) { set acc = acc + 1 }
+    set acc = acc + string.index_of(text, "bench")
+    set acc = acc + string.last_index_of(text, "kria")
+    set i = i + 1
+}
+print(acc)
