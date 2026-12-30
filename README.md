@@ -138,7 +138,9 @@ print(math.add(2, 3))
 - Relative paths (`./`, `../`) for user modules, or `ksl/...` for the built-in **Kria Standard Library (KSL)** (e.g. `import time from "ksl/time"`); circular imports are rejected
 - **Kria Standard Library (KSL)** is bundled directly in Kria's source/runtime — no external package manager required
 - Relative paths (`./`, `../`) for user modules, or `ksl/...` for the built-in **Kria Standard Library (KSL)**; circular imports are rejected
-- **KSL** is bundled directly inside Kria's runtime (no external package manager required). Currently available: `ksl/time` (`time.wait(ms)`, `time.sleep(s)`, `time.now`, `time.monotonic(name)`, `time.elapsed(name)`, `time.datetime`, `time.date`).
+- **KSL** is bundled directly inside Kria's runtime (no external package manager required). Currently available:
+  - `ksl/time` (`time.wait(ms)`, `time.sleep(s)`, `time.now`, `time.monotonic(name)`, `time.elapsed(name)`, `time.datetime`, `time.date`)
+  - `ksl/math` (`math.PI`, `math.E`, `math.TAU`, rounding/abs/sign, `sqrt`/`cbrt`/`exp`/`log`/`log2`/`log10`, trig & hyperbolic, `pow`, `min`, `max`, `atan2`, `hypot`, `clamp`, `lerp`)
 
 ---
 
@@ -158,6 +160,7 @@ Runnable samples live under [`examples/`](examples/):
 | `14_type_wait.krx` | `type()`, `ksl/time` (`time.wait()`, `time.now`, `time.date`, `time.datetime`, `time.monotonic()`, `time.elapsed()`) |
 | `15_comments_strings.krx` | Block comments, multiline strings |
 | `16_ergonomics_and_builtins.krx` | `%`, multi-arg `print`, string coercion, UTF-8 `.length`/`str[i]`, `str`/`int`/`float`/`type` |
+| `ksl/math.krx` | `ksl/math` constants and all math functions |
 
 ---
 

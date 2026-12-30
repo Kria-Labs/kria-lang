@@ -1,3 +1,4 @@
+pub mod math;
 pub mod time;
 
 use crate::vm::Value;
@@ -8,6 +9,7 @@ pub const KSL_PREFIX: &str = "ksl/";
 #[repr(u16)]
 pub enum KslModule {
     Time = 0,
+    Math = 1,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +31,7 @@ pub fn is_ksl_path(path: &str) -> bool {
 pub fn from_import_path(path: &str) -> Result<KslModule, String> {
     match path {
         "ksl/time" => Ok(KslModule::Time),
+        "ksl/math" => Ok(KslModule::Math),
         _ => Err(format!("Unknown Kria Standard Library module '{}'", path)),
     }
 }
@@ -36,6 +39,7 @@ pub fn from_import_path(path: &str) -> Result<KslModule, String> {
 pub fn from_id(id: u16) -> Option<KslModule> {
     match id {
         0 => Some(KslModule::Time),
+        1 => Some(KslModule::Math),
         _ => None,
     }
 }
@@ -43,6 +47,7 @@ pub fn from_id(id: u16) -> Option<KslModule> {
 pub fn resolve_member(module: KslModule, member: &str) -> Result<KslMemberKind, String> {
     match module {
         KslModule::Time => time::resolve_member(member),
+        KslModule::Math => math::resolve_member(member),
     }
 }
 
@@ -51,5 +56,6 @@ pub fn execute_call(module_id: u16, op_id: u16, args: &[Value]) -> Result<Value,
         .ok_or_else(|| format!("Unknown KSL module id {}", module_id))?;
     match module {
         KslModule::Time => time::execute(op_id, args),
+        KslModule::Math => math::execute(op_id, args),
     }
 }

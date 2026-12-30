@@ -519,3 +519,83 @@ print()
         assert!(jit_err.contains(needle), "JIT err '{}' missing '{}'", jit_err, needle);
     }
 }
+
+#[test]
+fn test_jit_and_vm_ksl_math_parity() {
+    let source = "\
+import math from \"ksl/math\"
+set c_pi = math.PI
+set c_e = math.E
+set c_tau = math.TAU
+set r_abs_i = math.abs(-7)
+set r_abs_f = math.abs(-2.5)
+set r_floor = math.floor(3.9)
+set r_ceil = math.ceil(3.1)
+set r_round = math.round(3.6)
+set r_trunc = math.trunc(-3.9)
+set r_sign = math.sign(-42)
+set r_sqrt = math.sqrt(9)
+set r_cbrt = math.cbrt(27)
+set r_exp = math.exp(0)
+set r_log = math.log(math.E)
+set r_log2 = math.log2(8)
+set r_log10 = math.log10(1000)
+set r_sin = math.sin(0)
+set r_cos = math.cos(0)
+set r_tan = math.tan(0)
+set r_asin = math.asin(1)
+set r_acos = math.acos(1)
+set r_atan = math.atan(1)
+set r_sinh = math.sinh(0)
+set r_cosh = math.cosh(0)
+set r_tanh = math.tanh(0)
+set r_pow = math.pow(2, 10)
+set r_min = math.min(3, 7)
+set r_max = math.max(3, 7)
+set r_atan2 = math.atan2(1, 1)
+set r_hypot = math.hypot(3, 4)
+set r_clamp = math.clamp(15, 0, 10)
+set r_lerp = math.lerp(10, 20, 0.25)
+";
+
+    let module = compile_to_ssa(source);
+    let mut vm = crate::vm::RegisterVM::new();
+    vm.execute(&module).expect("register vm ksl/math execute");
+
+    let (jit_res, jit_global) = run_jit_globals(source);
+    assert_eq!(jit_res, Ok(()));
+
+    for name in [
+        "c_pi", "c_e", "c_tau", "r_abs_i", "r_abs_f", "r_floor", "r_ceil", "r_round", "r_trunc",
+        "r_sign", "r_sqrt", "r_cbrt", "r_exp", "r_log", "r_log2", "r_log10", "r_sin", "r_cos",
+        "r_tan", "r_asin", "r_acos", "r_atan", "r_sinh", "r_cosh", "r_tanh", "r_pow", "r_min",
+        "r_max", "r_atan2", "r_hypot", "r_clamp", "r_lerp",
+    ] {
+        let slot = module.globals[name] as usize;
+        assert_eq!(vm.global(slot), jit_global(name), "parity mismatch for {}", name);
+    }
+    assert_eq!(jit_global("r_abs_i"), crate::vm::Value::Number(7));
+    assert_eq!(jit_global("r_sign"), crate::vm::Value::Number(-1));
+    assert_eq!(jit_global("r_min"), crate::vm::Value::Number(3));
+    assert_eq!(jit_global("r_max"), crate::vm::Value::Number(7));
+    assert_eq!(jit_global("r_clamp"), crate::vm::Value::Number(10));
+    assert_eq!(jit_global("r_hypot"), crate::vm::Value::Float(5.0));
+    assert_eq!(jit_global("r_lerp"), crate::vm::Value::Float(12.5));
+
+    // Domain error parity
+    for (err_src, needle) in [
+        ("import math from \"ksl/math\"\nset x = math.sqrt(-1)\n", "domain error"),
+        ("import math from \"ksl/math\"\nset x = math.log(0)\n", "domain error"),
+        ("import math from \"ksl/math\"\nset x = math.asin(2)\n", "domain error"),
+        ("import math from \"ksl/math\"\nset x = math.clamp(5, 10, 0)\n", "min must be less than or equal to max"),
+    ] {
+        let module = compile_to_ssa(err_src);
+        let mut vm = crate::vm::RegisterVM::new();
+        let vm_err = vm.execute(&module).expect_err(err_src);
+        assert!(vm_err.contains(needle), "RegisterVM err '{}' missing '{}'", vm_err, needle);
+
+        let (jit_res, _) = run_jit_globals(err_src);
+        let jit_err = jit_res.expect_err(err_src);
+        assert!(jit_err.contains(needle), "JIT err '{}' missing '{}'", jit_err, needle);
+    }
+}

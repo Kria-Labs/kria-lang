@@ -61,15 +61,18 @@ README's platform requirements and the description in
 | `src/optimizer.rs` | Legacy bytecode optimization retained for internal tests |
 | `src/bytecode.rs` | Legacy bytecode format retained for internal tests |
 | `src/vm.rs` | Register VM implementation |
+| `src/jit/` | LLVM-based native JIT compiler and runtime |
+| `src/ksl/` | Kria Standard Library (KSL) modules (`time`, `math`) |
 | `src/repl.rs` | Interactive REPL |
 | `src/modules.rs` | Multi-file import graph |
 | `src/project.rs` | Entry-file compilation for Register VM and JIT |
-| `examples/` | Sample `.krx` programs |
+| `examples/` | Sample `.krx` programs (including `examples/ksl/`) |
 | `benchmarks/` | Performance scripts and `.krx` benches |
 
 Register pipeline: **Lexer → Parser → Register/SSA lowering → Register VM**.
 
-The experimental JIT lowers the Register VM's SSA module to native code.
+The default CLI file backend lowers the Register VM's SSA module to native code
+via the LLVM JIT; the REPL and `KRIA_BACKEND=register` use the Register VM.
 
 New syntax usually touches the lexer, parser, and register lowering; runtime
 behavior lives in `vm.rs`.
@@ -82,8 +85,10 @@ behavior lives in `vm.rs`.
 - Add or update an example under `examples/` when behavior is user-visible.
 - Run `cargo test`, `cargo test --all-targets`, and at least `test.krx` plus
   any related example before submitting.
-- Test language/runtime changes with the default Register VM and experimental
-  JIT when appropriate: `KRIA_BACKEND=register` and `KRIA_BACKEND=jit`.
+- Test language/runtime changes with both the default LLVM JIT and the
+  Register VM when appropriate: `KRIA_BACKEND=jit` and `KRIA_BACKEND=register`.
+- Keep new KSL modules isolated under `src/ksl/` and registered via
+  `src/ksl/mod.rs` so standard library bugs do not affect the core runtime.
 - If you change performance-sensitive paths, consider running `./benchmarks/benchmarks.sh` (or `.\benchmarks\benchmarks.ps1` on Windows) and noting results in the PR.
 
 ### Documentation
@@ -117,7 +122,7 @@ Open an issue with:
 
 ## Feature requests
 
-Kria is actively evolving (modules today, package manager later). For larger features, open an issue first to discuss design — especially syntax and backward compatibility.
+Kria is actively evolving. For larger features, open an issue first to discuss design — especially syntax and backward compatibility.
 
 ## Code of conduct
 
