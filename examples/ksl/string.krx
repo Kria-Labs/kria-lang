@@ -1,0 +1,42 @@
+import string from "ksl/string"
+
+print("=== Trim, Case & Empty ===")
+print("trim:", string.trim("  hello \t\n\r"))
+print("trim_start:", string.trim_start("  hi  "))
+print("trim_end:", string.trim_end("  hi  "))
+print("lower:", string.lower("KRIA Lang"))
+print("upper:", string.upper("kria lang"))
+print("is_empty('   '):", string.is_empty("   \t\n"))
+print("is_empty(' a '):", string.is_empty(" a "))
+
+print()
+print("=== Lines & Chars ===")
+print("lines:", string.lines("one\ntwo\r\nthree"))
+print("chars('çğıö'):", string.chars("çğıö"))
+
+print()
+print("=== Split, Join & Repeat ===")
+set parts = string.split("alpha,beta,gamma", ",")
+print("split(','):", parts)
+print("split(''):", string.split("çğ", ""))
+print("join('-'):", string.join(parts, "-"))
+print("repeat('ab', 0):", string.repeat("ab", 0))
+print("repeat('ab', 1):", string.repeat("ab", 1))
+print("repeat('ab', 2):", string.repeat("ab", 2))
+
+print()
+print("=== Search & Count ===")
+set text = "merhaba dünya dünya"
+print("contains('dünya'):", string.contains(text, "dünya"))
+print("starts_with('mer'):", string.starts_with(text, "mer"))
+print("ends_with('dünya'):", string.ends_with(text, "dünya"))
+print("index_of('çğıöşü', 'öş'):", string.index_of("çğıöşü", "öş"))
+print("index_of('çğıöşü', 'z'):", string.index_of("çğıöşü", "z"))
+print("last_index_of('ağbğc', 'ğ'):", string.last_index_of("ağbğc", "ğ"))
+print("count('aa-aa-aa', 'aa'):", string.count("aa-aa-aa", "aa"))
+
+print()
+print("=== Slice & Replace ===")
+print("slice('çğıöşü', 1, 4):", string.slice("çğıöşü", 1, 4))
+print("replace:", string.replace(text, "dünya", "kria"))
+print("replace_first:", string.replace_first(text, "dünya", "kria"))

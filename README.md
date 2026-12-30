@@ -141,6 +141,7 @@ print(math.add(2, 3))
 - **KSL** is bundled directly inside Kria's runtime (no external package manager required). Currently available:
   - `ksl/time` (`time.wait(ms)`, `time.sleep(s)`, `time.now`, `time.monotonic(name)`, `time.elapsed(name)`, `time.datetime`, `time.date`)
   - `ksl/math` (`math.PI`, `math.E`, `math.TAU`, rounding/abs/sign, `sqrt`/`cbrt`/`exp`/`log`/`log2`/`log10`, trig & hyperbolic, `pow`, `min`, `max`, `atan2`, `hypot`, `clamp`, `lerp`)
+  - `ksl/string` (`trim`/`trim_start`/`trim_end`, `lower`/`upper`, `is_empty`, `lines`, `chars`, `split`, `join`, `repeat`, `contains`, `starts_with`/`ends_with`, `index_of`/`last_index_of`, `count`, `slice`, `replace`/`replace_first`)
 
 ---
 
@@ -161,6 +162,7 @@ Runnable samples live under [`examples/`](examples/):
 | `15_comments_strings.krx` | Block comments, multiline strings |
 | `16_ergonomics_and_builtins.krx` | `%`, multi-arg `print`, string coercion, UTF-8 `.length`/`str[i]`, `str`/`int`/`float`/`type` |
 | `ksl/math.krx` | `ksl/math` constants and all math functions |
+| `ksl/string.krx` | `ksl/string` UTF-8 string manipulation functions |
 
 ---
 

@@ -62,7 +62,7 @@ README's platform requirements and the description in
 | `src/bytecode.rs` | Legacy bytecode format retained for internal tests |
 | `src/vm.rs` | Register VM implementation |
 | `src/jit/` | LLVM-based native JIT compiler and runtime |
-| `src/ksl/` | Kria Standard Library (KSL) modules (`time`, `math`) |
+| `src/ksl/` | Kria Standard Library (KSL) modules (`time`, `math`, `string`) |
 | `src/repl.rs` | Interactive REPL |
 | `src/modules.rs` | Multi-file import graph |
 | `src/project.rs` | Entry-file compilation for Register VM and JIT |

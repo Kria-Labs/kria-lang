@@ -599,3 +599,76 @@ set r_lerp = math.lerp(10, 20, 0.25)
         assert!(jit_err.contains(needle), "JIT err '{}' missing '{}'", jit_err, needle);
     }
 }
+
+#[test]
+fn test_jit_and_vm_ksl_string_parity() {
+    let source = "\
+import string from \"ksl/string\"
+set r_trim = string.trim(\"  hello \t\\n\\r\")
+set r_trim_s = string.trim_start(\"  hi  \")
+set r_trim_e = string.trim_end(\"  hi  \")
+set r_lower = string.lower(\"KRIA\")
+set r_upper = string.upper(\"kria\")
+set r_empty_t = string.is_empty(\" \t\\n\")
+set r_empty_f = string.is_empty(\" x \")
+set r_lines = string.lines(\"a\\nb\\r\\nc\")
+set r_chars = string.chars(\"çğ\")
+set r_split = string.split(\"a,b,c\", \",\")
+set r_split_e = string.split(\"çğ\", \"\")
+set r_join = string.join(r_split, \"-\")
+set r_rep0 = string.repeat(\"ab\", 0)
+set r_rep1 = string.repeat(\"ab\", 1)
+set r_rep2 = string.repeat(\"ab\", 2)
+set r_contains = string.contains(\"merhaba dünya\", \"dünya\")
+set r_starts = string.starts_with(\"merhaba\", \"mer\")
+set r_ends = string.ends_with(\"merhaba\", \"aba\")
+set r_idx = string.index_of(\"çğıöşü\", \"öş\")
+set r_lidx = string.last_index_of(\"ağbğc\", \"ğ\")
+set r_cnt = string.count(\"aa-aa-aa\", \"aa\")
+set r_slice = string.slice(\"çğıöşü\", 1, 4)
+set r_repl = string.replace(\"a b a\", \"a\", \"x\")
+set r_repl1 = string.replace_first(\"a b a\", \"a\", \"x\")
+";
+
+    let module = compile_to_ssa(source);
+    let mut vm = crate::vm::RegisterVM::new();
+    vm.execute(&module).expect("register vm ksl/string execute");
+
+    let (jit_res, jit_global) = run_jit_globals(source);
+    assert_eq!(jit_res, Ok(()));
+
+    for name in [
+        "r_trim", "r_trim_s", "r_trim_e", "r_lower", "r_upper", "r_empty_t", "r_empty_f",
+        "r_lines", "r_chars", "r_split", "r_split_e", "r_join", "r_rep0", "r_rep1", "r_rep2",
+        "r_contains", "r_starts", "r_ends", "r_idx", "r_lidx", "r_cnt", "r_slice", "r_repl",
+        "r_repl1",
+    ] {
+        let slot = module.globals[name] as usize;
+        assert_eq!(vm.global(slot), jit_global(name), "parity mismatch for {}", name);
+    }
+
+    assert_eq!(jit_global("r_rep0"), crate::vm::Value::String(crate::vm::StringValue::from("ab")));
+    assert_eq!(jit_global("r_rep1"), crate::vm::Value::String(crate::vm::StringValue::from("abab")));
+    assert_eq!(jit_global("r_rep2"), crate::vm::Value::String(crate::vm::StringValue::from("ababab")));
+    assert_eq!(jit_global("r_idx"), crate::vm::Value::Number(3));
+    assert_eq!(jit_global("r_lidx"), crate::vm::Value::Number(3));
+    assert_eq!(jit_global("r_cnt"), crate::vm::Value::Number(3));
+    assert_eq!(jit_global("r_slice"), crate::vm::Value::String(crate::vm::StringValue::from("ğıö")));
+    assert_eq!(jit_global("r_repl"), crate::vm::Value::String(crate::vm::StringValue::from("x b x")));
+    assert_eq!(jit_global("r_repl1"), crate::vm::Value::String(crate::vm::StringValue::from("x b a")));
+
+    for (err_src, needle) in [
+        ("import string from \"ksl/string\"\nset x = string.repeat(\"a\", -1)\n", "non-negative"),
+        ("import string from \"ksl/string\"\nset x = string.join(123, \",\")\n", "array"),
+        ("import string from \"ksl/string\"\nset x = string.trim(42)\n", "string"),
+    ] {
+        let module = compile_to_ssa(err_src);
+        let mut vm = crate::vm::RegisterVM::new();
+        let vm_err = vm.execute(&module).expect_err(err_src);
+        assert!(vm_err.contains(needle), "RegisterVM err '{}' missing '{}'", vm_err, needle);
+
+        let (jit_res, _) = run_jit_globals(err_src);
+        let jit_err = jit_res.expect_err(err_src);
+        assert!(jit_err.contains(needle), "JIT err '{}' missing '{}'", jit_err, needle);
+    }
+}
